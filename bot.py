@@ -2,6 +2,9 @@
 import os
 import csv
 import asyncio
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 import requests
 import pandas as pd
 from datetime import datetime
@@ -30,6 +33,16 @@ CSV_FIELDS = [
 CHAT_IDS = set()
 LAST_ALERT_STATUS = {}
 
+# Protects CSV writes when manual and automatic analyses run close together.
+HISTORY_LOCK = threading.Lock()
+
+# Toobit kline interval lengths in milliseconds.
+INTERVAL_MS = {
+    "5m": 5 * 60 * 1000,
+    "15m": 15 * 60 * 1000,
+    "1h": 60 * 60 * 1000,
+}
+
 MAIN_MENU = ReplyKeyboardMarkup(
     [
         ["📊 تحلیل بازار SOL"],
@@ -41,8 +54,6 @@ MAIN_MENU = ReplyKeyboardMarkup(
 )
 
 def save_history(d):
-    file_exists = os.path.exists(HISTORY_FILE)
-
     row = {
         "time": datetime.now().astimezone().isoformat(
             timespec="seconds"
@@ -61,31 +72,55 @@ def save_history(d):
         "tp3": d.get("tp3", "")
     }
 
-    with open(
-        HISTORY_FILE,
-        "a",
-        newline="",
-        encoding="utf-8-sig"
-    ) as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
+    with HISTORY_LOCK:
+        file_exists = os.path.exists(HISTORY_FILE)
+        with open(
+            HISTORY_FILE,
+            "a",
+            newline="",
+            encoding="utf-8-sig"
+        ) as f:
+            writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
 
-        if not file_exists or os.path.getsize(HISTORY_FILE) == 0:
-            writer.writeheader()
+            if not file_exists or os.path.getsize(HISTORY_FILE) == 0:
+                writer.writeheader()
 
-        writer.writerow(row)
+            writer.writerow(row)
 
 
 def get_candles(interval):
+    """Fetch a historical window and retain only fully closed candles."""
+    if interval not in INTERVAL_MS:
+        raise ValueError(f"تایم‌فریم پشتیبانی‌نشده: {interval}")
+
+    interval_ms = INTERVAL_MS[interval]
+    end_time = int(time.time() * 1000)
+    # Request a little more than the required 150 bars so filtering the
+    # currently-open candle still leaves enough historical data.
+    start_time = end_time - interval_ms * 160
+
     r = requests.get(
         BASE + "/quote/v1/klines",
-        params={"symbol": SYMBOL, "interval": interval, "limit": 150},
+        params={
+            "symbol": SYMBOL,
+            "interval": interval,
+            "startTime": start_time,
+            "endTime": end_time,
+            "limit": 160,
+        },
         timeout=15
     )
     r.raise_for_status()
     data = r.json()
 
-    if not isinstance(data, list) or len(data) < 60:
-        raise ValueError("داده کندل کافی نیست")
+    if not isinstance(data, list):
+        raise ValueError("پاسخ کندل Toobit در قالب مورد انتظار نیست")
+
+    if any(not isinstance(row, (list, tuple)) or len(row) < 11 for row in data):
+        raise ValueError("ساختار اطلاعات کندل ناقص است")
+
+    if len(data) < 61:
+        raise ValueError(f"تعداد کندل‌های دریافتی برای {interval} کافی نیست: {len(data)}")
 
     df = pd.DataFrame(data, columns=[
         "time", "open", "high", "low", "close",
@@ -93,10 +128,53 @@ def get_candles(interval):
         "buy_volume", "buy_quote"
     ])
 
+    df["time"] = pd.to_numeric(df["time"], errors="coerce")
     for col in ["open", "high", "low", "close", "volume"]:
-        df[col] = pd.to_numeric(df[col])
+        df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    return df.iloc[:-1].copy().reset_index(drop=True)
+    df = df.dropna(subset=["time", "open", "high", "low", "close", "volume"])
+    df = df.sort_values("time").drop_duplicates(subset=["time"])
+
+    # Do not rely on dropping the last returned row: explicitly exclude any
+    # candle whose scheduled close time is still in the future.
+    now_ms = int(time.time() * 1000)
+    df = df[df["time"] + interval_ms <= now_ms]
+
+    if len(df) < 60:
+        raise ValueError(
+            f"پس از حذف کندل باز، دادهٔ بسته‌شدهٔ کافی برای {interval} باقی نماند: {len(df)}"
+        )
+
+    df = df.tail(150).copy().reset_index(drop=True)
+    return df
+
+
+def get_market_price():
+    response = requests.get(
+        BASE + "/quote/v1/contract/ticker/price",
+        params={"symbol": SYMBOL},
+        timeout=15
+    )
+    response.raise_for_status()
+    ticker = response.json()
+
+    if isinstance(ticker, list):
+        if not ticker:
+            raise ValueError("قیمت بازار دریافت نشد")
+        item = ticker[0]
+    elif isinstance(ticker, dict):
+        item = ticker
+    else:
+        raise ValueError("ساختار پاسخ قیمت نامعتبر است")
+
+    price_value = item.get("p", item.get("price"))
+    if price_value is None:
+        raise ValueError("فیلد قیمت در پاسخ Toobit وجود ندارد")
+
+    price = float(price_value)
+    if not pd.notna(price) or price <= 0:
+        raise ValueError("قیمت دریافتی نامعتبر است")
+    return price
 
 
 def indicators(df):
@@ -140,28 +218,25 @@ def indicators(df):
 
 
 def analyze_market():
-    frames = {
-        "5m": indicators(get_candles("5m")),
-        "15m": indicators(get_candles("15m")),
-        "1h": indicators(get_candles("1h"))
-    }
+    # Fetch independent market-data requests concurrently. The caller should
+    # run this synchronous function in a worker thread (asyncio.to_thread).
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        candle_futures = {
+            "5m": executor.submit(get_candles, "5m"),
+            "15m": executor.submit(get_candles, "15m"),
+            "1h": executor.submit(get_candles, "1h"),
+        }
+        price_future = executor.submit(get_market_price)
+
+        frames = {
+            timeframe: indicators(future.result())
+            for timeframe, future in candle_futures.items()
+        }
+        price = price_future.result()
 
     a = frames["5m"].iloc[-1]
     b = frames["15m"].iloc[-1]
     c = frames["1h"].iloc[-1]
-
-    price_response = requests.get(
-        BASE + "/quote/v1/contract/ticker/price",
-        params={"symbol": SYMBOL},
-        timeout=15
-    )
-    price_response.raise_for_status()
-    ticker = price_response.json()
-
-    if not ticker:
-        raise ValueError("قیمت بازار دریافت نشد")
-
-    price = float(ticker[0]["p"])
 
     long_score = 0
     short_score = 0
@@ -188,12 +263,15 @@ def analyze_market():
         short_score += 1
 
     avg_volume = frames["5m"]["volume"].iloc[-21:-1].mean()
-    volume_ok = a["volume"] > avg_volume * 1.2
+    volume_ok = bool(pd.notna(avg_volume) and a["volume"] > avg_volume * 1.2)
 
     atr = float(a["atr"])
 
     if atr <= 0 or pd.isna(atr):
         raise ValueError("محاسبه ATR نامعتبر است")
+
+    if pd.isna(a["rsi"]) or pd.isna(a["ema20"]) or pd.isna(a["ema50"]):
+        raise ValueError("یکی از اندیکاتورهای اصلی مقدار معتبر ندارد")
 
     direction = "NO TRADE"
     bias = "NEUTRAL"
@@ -220,7 +298,7 @@ def analyze_market():
         "short": short_score,
         "rsi": float(a["rsi"]),
         "atr": atr,
-        "volume": bool(volume_ok)
+        "volume": volume_ok
     }
 
     if direction == "LONG":
@@ -236,7 +314,6 @@ def analyze_market():
         result["tp3"] = price - 4.5 * atr
 
     save_history(result)
-
     return result
 
 
@@ -252,18 +329,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
-        r = requests.get(
-            BASE + "/quote/v1/contract/ticker/price",
-            params={"symbol": SYMBOL},
-            timeout=15
-        )
-        r.raise_for_status()
-        data = r.json()
-
+        value = await asyncio.to_thread(get_market_price)
         await update.message.reply_text(
-            f"قیمت SOL Futures: {data[0]['p']} USDT"
+            f"قیمت SOL Futures: {value:.4f} USDT"
         )
-
     except Exception as e:
         print("Price error:", repr(e))
         await update.message.reply_text("خطا در دریافت قیمت")
@@ -275,7 +344,7 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("در حال بررسی بازار SOL ...")
 
     try:
-        d = analyze_market()
+        d = await asyncio.to_thread(analyze_market)
 
         msg = (
             "📊 تحلیل فیوچرز SOL\n"
@@ -319,7 +388,7 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         print("Analysis error:", repr(e))
         await update.message.reply_text(
-            "خطا در تحلیل بازار. جزئیات را در CMD بررسی کن."
+            "خطا در تحلیل بازار. جزئیات را در بخش Logs سرویس بررسی کن."
         )
 
 
@@ -372,58 +441,78 @@ async def history(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
-    try:
-        d = await asyncio.to_thread(analyze_market)
+    # Do not query Toobit if nobody has registered for alerts.
+    if not CHAT_IDS:
+        return
 
-        if d["direction"] == "WAIT_VOLUME":
-            status = "WAIT_" + d["bias"]
-        elif d["direction"] in ("LONG", "SHORT"):
-            status = d["direction"]
-        else:
-            status = "NO TRADE"
+    lock = context.application.bot_data.get("automatic_check_lock")
+    if lock is None:
+        lock = asyncio.Lock()
+        context.application.bot_data["automatic_check_lock"] = lock
 
-        for chat_id in list(CHAT_IDS):
-            previous = LAST_ALERT_STATUS.get(chat_id)
+    if lock.locked():
+        print("Automatic check skipped: previous check is still running")
+        return
 
-            if status == previous:
-                continue
+    async with lock:
+        try:
+            d = await asyncio.to_thread(analyze_market)
 
-            LAST_ALERT_STATUS[chat_id] = status
-
-            if status == "WAIT_LONG":
-                msg = (
-                    "👀 هشدار پایش خودکار SOL\n"
-                    "تمایل بازار: لانگ\n"
-                    "⏳ منتظر تأیید حجم هستیم.\n"
-                    "فعلاً ورود نکن."
-                )
-            elif status == "WAIT_SHORT":
-                msg = (
-                    "👀 هشدار پایش خودکار SOL\n"
-                    "تمایل بازار: شورت\n"
-                    "⏳ منتظر تأیید حجم هستیم.\n"
-                    "فعلاً ورود نکن."
-                )
-            elif status in ("LONG", "SHORT"):
-                msg = (
-                    f"🚨 سیگنال آزمایشی {status}\n"
-                    f"قیمت مرجع: {d['price']:.4f}\n"
-                    f"حد ضرر: {d['sl']:.4f}\n"
-                    f"هدف اول: {d['tp1']:.4f}\n"
-                    f"هدف دوم: {d['tp2']:.4f}\n"
-                    f"هدف سوم: {d['tp3']:.4f}\n"
-                    "⚠️ بدون اجرای سفارش واقعی"
-                )
+            if d["direction"] == "WAIT_VOLUME":
+                status = "WAIT_" + d["bias"]
+            elif d["direction"] in ("LONG", "SHORT"):
+                status = d["direction"]
             else:
-                continue
+                status = "NO TRADE"
 
-            await context.bot.send_message(
-                chat_id=chat_id,
-                text=msg
-            )
+            for chat_id in list(CHAT_IDS):
+                previous = LAST_ALERT_STATUS.get(chat_id)
+                if status == previous:
+                    continue
 
-    except Exception as e:
-        print("Automatic check error:", repr(e))
+                # Record a transition to NO TRADE without sending a message.
+                # This allows a later return to LONG/SHORT to trigger a fresh alert.
+                if status == "NO TRADE":
+                    LAST_ALERT_STATUS[chat_id] = status
+                    continue
+
+                if status == "WAIT_LONG":
+                    msg = (
+                        "👀 هشدار پایش خودکار SOL\n"
+                        "تمایل بازار: لانگ\n"
+                        "⏳ منتظر تأیید حجم هستیم.\n"
+                        "فعلاً ورود نکن."
+                    )
+                elif status == "WAIT_SHORT":
+                    msg = (
+                        "👀 هشدار پایش خودکار SOL\n"
+                        "تمایل بازار: شورت\n"
+                        "⏳ منتظر تأیید حجم هستیم.\n"
+                        "فعلاً ورود نکن."
+                    )
+                else:
+                    msg = (
+                        f"🚨 سیگنال آزمایشی {status}\n"
+                        f"قیمت مرجع: {d['price']:.4f}\n"
+                        f"حد ضرر: {d['sl']:.4f}\n"
+                        f"هدف اول: {d['tp1']:.4f}\n"
+                        f"هدف دوم: {d['tp2']:.4f}\n"
+                        f"هدف سوم: {d['tp3']:.4f}\n"
+                        "⚠️ بدون اجرای سفارش واقعی"
+                    )
+
+                try:
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=msg
+                    )
+                    # Update only after Telegram confirms successful send.
+                    LAST_ALERT_STATUS[chat_id] = status
+                except Exception as send_error:
+                    print(f"Alert send error for chat {chat_id}:", repr(send_error))
+
+        except Exception as e:
+            print("Automatic check error:", repr(e))
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -463,7 +552,7 @@ def main():
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
 
-    # بررسی خودکار هر ۵ دقیقه
+    # بررسی خودکار هر ۵ دقیقه (منطق امتیازدهی و آستانه‌ها فعلاً تغییر نکرده‌اند)
     app.job_queue.run_repeating(
         automatic_check,
         interval=300,
