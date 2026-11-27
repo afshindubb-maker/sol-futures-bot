@@ -1,3 +1,4 @@
+
 name: Stage 1 Validation
 
 on:
@@ -38,16 +39,17 @@ jobs:
 
           for timeframe in ("5m", "15m", "1h"):
               candles = bot.get_candles(timeframe)
-              assert len(candles) >= 60, f"Not enough candles: {timeframe}"
+              assert len(candles) >= 60
               assert candles["time"].is_monotonic_increasing
               print(f"{timeframe}: OK - {len(candles)} candles")
 
           price = bot.get_market_price()
           assert price > 0
           print(f"SOL price: OK - {price}")
-          print("All market-data checks passed.")
+          print("Market-data checks passed.")
           PY
-                - name: Test full market analysis
+
+      - name: Test full market analysis
         run: |
           python - <<'PY'
           import math
@@ -61,39 +63,35 @@ jobs:
           ]
 
           for key in required:
-              assert key in result, f"Missing result field: {key}"
+              assert key in result, f"Missing field: {key}"
 
-          assert math.isfinite(float(result["price"]))
-          assert result["price"] > 0
+          price = float(result["price"])
+          rsi = float(result["rsi"])
+          atr = float(result["atr"])
 
+          assert math.isfinite(price) and price > 0
           assert result["direction"] in (
               "LONG", "SHORT", "WAIT_VOLUME", "NO TRADE"
           )
           assert result["bias"] in ("LONG", "SHORT", "NEUTRAL")
-
-          assert 0 <= result["long"] <= 5
-          assert 0 <= result["short"] <= 5
-
-          assert math.isfinite(float(result["rsi"]))
-          assert 0 <= result["rsi"] <= 100
-
-          assert math.isfinite(float(result["atr"]))
-          assert result["atr"] > 0
-
+          assert 0 <= int(result["long"]) <= 5
+          assert 0 <= int(result["short"]) <= 5
+          assert math.isfinite(rsi) and 0 <= rsi <= 100
+          assert math.isfinite(atr) and atr > 0
           assert isinstance(result["volume"], bool)
 
           if result["direction"] == "LONG":
-              assert result["sl"] < result["price"] < result["tp1"]
+              assert result["sl"] < price < result["tp1"]
               assert result["tp1"] < result["tp2"] < result["tp3"]
 
-          if result["direction"] == "SHORT":
-              assert result["sl"] > result["price"] > result["tp1"]
+          elif result["direction"] == "SHORT":
+              assert result["sl"] > price > result["tp1"]
               assert result["tp1"] > result["tp2"] > result["tp3"]
 
           print("Full market analysis: PASSED")
           print("Direction:", result["direction"])
           print("Long score:", result["long"])
           print("Short score:", result["short"])
-          print("RSI:", result["rsi"])
-          print("ATR:", result["atr"])
+          print("RSI:", rsi)
+          print("ATR:", atr)
           PY
