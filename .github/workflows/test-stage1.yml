@@ -1,0 +1,49 @@
+name: Stage 1 Validation
+
+on:
+  push:
+    branches:
+      - test-stage1
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Get repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Check Python syntax
+        run: python -m py_compile bot.py
+
+      - name: Test Toobit market data
+        run: |
+          python - <<'PY'
+          import bot
+
+          for timeframe in ("5m", "15m", "1h"):
+              candles = bot.get_candles(timeframe)
+              assert len(candles) >= 60, f"Not enough candles: {timeframe}"
+              assert candles["time"].is_monotonic_increasing
+              print(f"{timeframe}: OK - {len(candles)} candles")
+
+          price = bot.get_market_price()
+          assert price > 0
+          print(f"SOL price: OK - {price}")
+          print("All market-data checks passed.")
+          PY
