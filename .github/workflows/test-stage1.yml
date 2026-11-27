@@ -95,3 +95,49 @@ jobs:
           print("RSI:", rsi)
           print("ATR:", atr)
           PY
+                - name: Test full market analysis
+        run: |
+          python - <<'PY'
+          import math
+          import bot
+
+          result = bot.analyze_market()
+
+          assert isinstance(result, dict)
+
+          required = [
+              "price", "direction", "bias",
+              "long", "short", "rsi", "atr", "volume"
+          ]
+
+          for key in required:
+              assert key in result, f"Missing field: {key}"
+
+          price = float(result["price"])
+          rsi = float(result["rsi"])
+          atr = float(result["atr"])
+
+          assert math.isfinite(price) and price > 0
+          assert result["direction"] in (
+              "LONG", "SHORT", "WAIT_VOLUME", "NO TRADE"
+          )
+          assert result["bias"] in ("LONG", "SHORT", "NEUTRAL")
+          assert 0 <= int(result["long"]) <= 5
+          assert 0 <= int(result["short"]) <= 5
+          assert math.isfinite(rsi) and 0 <= rsi <= 100
+          assert math.isfinite(atr) and atr > 0
+          assert isinstance(result["volume"], bool)
+
+          if result["direction"] == "LONG":
+              assert result["sl"] < price < result["tp1"]
+              assert result["tp1"] < result["tp2"] < result["tp3"]
+
+          elif result["direction"] == "SHORT":
+              assert result["sl"] > price > result["tp1"]
+              assert result["tp1"] > result["tp2"] > result["tp3"]
+
+          print("Full market analysis: PASSED")
+          print("Direction:", result["direction"])
+          print("RSI:", rsi)
+          print("ATR:", atr)
+          PY
