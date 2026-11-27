@@ -193,8 +193,11 @@ def indicators(df):
         alpha=1/14, adjust=False
     ).mean()
 
-    rs = gain / loss.replace(0, float("nan"))
-    df["rsi"] = 100 - (100 / (1 + rs))
+   rs = gain / loss.replace(0, float("nan"))
+rsi = 100 - (100 / (1 + rs))
+rsi = rsi.mask((loss == 0) & (gain > 0), 100)
+rsi = rsi.mask((gain == 0) & (loss > 0), 0)
+df["rsi"] = rsi.mask((gain == 0) & (loss == 0), 50)
 
     ema12 = close.ewm(span=12, adjust=False).mean()
     ema26 = close.ewm(span=26, adjust=False).mean()
