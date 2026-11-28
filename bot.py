@@ -5,6 +5,8 @@ import tempfile
 import asyncio
 import threading
 import time
+import logging
+import random
 from concurrent.futures import ThreadPoolExecutor
 import requests
 import pandas as pd
@@ -17,6 +19,14 @@ from telegram.ext import (
 
 load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN")
+
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL, logging.INFO),
+    format="%(asctime)s %(levelname)s %(name)s event=%(message)s",
+    datefmt="%Y-%m-%dT%H:%M:%S",
+)
+logger = logging.getLogger("sol_futures_bot")
 
 BASE = "https://api.toobit.com"
 SYMBOL = "SOL-SWAP-USDT"
@@ -43,6 +53,60 @@ INTERVAL_MS = {
     "15m": 15 * 60 * 1000,
     "1h": 60 * 60 * 1000,
 }
+
+RETRYABLE_HTTP_STATUSES = {408, 429, 500, 502, 503, 504}
+
+
+def request_json(url, params=None, timeout=15, max_attempts=3):
+    """GET JSON with bounded retries for transient network/API failures."""
+    if max_attempts < 1:
+        raise ValueError("max_attempts باید حداقل ۱ باشد")
+
+    last_error = None
+    for attempt in range(1, max_attempts + 1):
+        response = None
+        try:
+            response = requests.get(url, params=params, timeout=timeout)
+            response.raise_for_status()
+            return response.json()
+        except requests.HTTPError as error:
+            last_error = error
+            status = error.response.status_code if error.response is not None else None
+            if status not in RETRYABLE_HTTP_STATUSES:
+                raise
+        except (requests.Timeout, requests.ConnectionError) as error:
+            last_error = error
+            status = None
+
+        if attempt >= max_attempts:
+            break
+
+        retry_after = None
+        if response is not None and response.status_code == 429:
+            try:
+                retry_after = float(response.headers.get("Retry-After", ""))
+            except (TypeError, ValueError):
+                retry_after = None
+
+        delay = min(5.0, max(0.0, retry_after)) if retry_after is not None else (
+            0.5 * (2 ** (attempt - 1)) + random.uniform(0.0, 0.2)
+        )
+        logger.warning(
+            "http_retry attempt=%d max_attempts=%d delay_s=%.2f status=%s error_type=%s",
+            attempt, max_attempts, delay, status, type(last_error).__name__
+        )
+        time.sleep(delay)
+
+    logger.error(
+        "http_request_failed attempts=%d status=%s error_type=%s",
+        max_attempts,
+        getattr(getattr(last_error, "response", None), "status_code", None),
+        type(last_error).__name__ if last_error else "unknown",
+    )
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("درخواست HTTP ناموفق بود")
+
 
 MAIN_MENU = ReplyKeyboardMarkup(
     [
@@ -99,13 +163,13 @@ def save_state():
         try:
             _write_state_locked()
         except Exception as error:
-            print("State save error:", repr(error))
+            logger.exception("state_save_failed")
 
 
 def load_state():
     """Restore registered chats and alert states after a restart/deploy."""
     if not os.path.exists(STATE_FILE):
-        print("No saved bot state found; users will register with /start.")
+        logger.info("state_not_found users_must_register_with_start")
         return
 
     try:
@@ -140,14 +204,13 @@ def load_state():
             LAST_ALERT_STATUS.clear()
             LAST_ALERT_STATUS.update(loaded_statuses)
 
-        print(
-            "Restored bot state:",
-            len(CHAT_IDS), "chat(s),",
-            len(LAST_ALERT_STATUS), "alert status record(s)."
+        logger.info(
+            "state_restored chat_count=%d alert_status_count=%d",
+            len(CHAT_IDS), len(LAST_ALERT_STATUS),
         )
     except Exception as error:
         # Do not overwrite a damaged state file automatically; preserve it for inspection.
-        print("State load error; starting with in-memory state:", repr(error))
+        logger.exception("state_load_failed starting_with_in_memory_state")
 
 
 def register_chat(chat_id):
@@ -208,7 +271,7 @@ def get_candles(interval):
     # currently-open candle still leaves enough historical data.
     start_time = end_time - interval_ms * 160
 
-    r = requests.get(
+    data = request_json(
         BASE + "/quote/v1/klines",
         params={
             "symbol": SYMBOL,
@@ -217,10 +280,9 @@ def get_candles(interval):
             "endTime": end_time,
             "limit": 160,
         },
-        timeout=15
+        timeout=15,
+        max_attempts=3,
     )
-    r.raise_for_status()
-    data = r.json()
 
     if not isinstance(data, list):
         raise ValueError("پاسخ کندل Toobit در قالب مورد انتظار نیست")
@@ -259,13 +321,12 @@ def get_candles(interval):
 
 
 def get_market_price():
-    response = requests.get(
+    ticker = request_json(
         BASE + "/quote/v1/contract/ticker/price",
         params={"symbol": SYMBOL},
-        timeout=15
+        timeout=15,
+        max_attempts=3,
     )
-    response.raise_for_status()
-    ticker = response.json()
 
     if isinstance(ticker, list):
         if not ticker:
@@ -426,6 +487,11 @@ def analyze_market():
         result["tp2"] = price - 3 * atr
         result["tp3"] = price - 4.5 * atr
 
+    logger.info(
+        "analysis_complete direction=%s bias=%s long_score=%d short_score=%d volume_ok=%s",
+        result["direction"], result["bias"],
+        result["long"], result["short"], result["volume"],
+    )
     save_history(result)
     return result
 
@@ -448,7 +514,7 @@ async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"قیمت SOL Futures: {value:.4f} USDT"
         )
     except Exception as e:
-        print("Price error:", repr(e))
+        logger.exception("price_error")
         await update.message.reply_text("خطا در دریافت قیمت")
 
 
@@ -500,7 +566,7 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(msg)
 
     except Exception as e:
-        print("Analysis error:", repr(e))
+        logger.exception("analysis_error")
         await update.message.reply_text(
             "خطا در تحلیل بازار. جزئیات را در بخش Logs سرویس بررسی کن."
         )
@@ -550,7 +616,7 @@ async def history(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(msg)
 
     except Exception as e:
-        print("History error:", repr(e))
+        logger.exception("history_error")
         await update.message.reply_text("خطا در خواندن تاریخچه.")
 
 
@@ -565,7 +631,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
         context.application.bot_data["automatic_check_lock"] = lock
 
     if lock.locked():
-        print("Automatic check skipped: previous check is still running")
+        logger.warning("automatic_check_skipped previous_check_still_running")
         return
 
     async with lock:
@@ -623,10 +689,10 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     # Update only after Telegram confirms successful send.
                     set_alert_status(chat_id, status)
                 except Exception as send_error:
-                    print(f"Alert send error for chat {chat_id}:", repr(send_error))
+                    logger.exception("alert_send_failed")
 
         except Exception as e:
-            print("Automatic check error:", repr(e))
+            logger.exception("automatic_check_error")
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -674,7 +740,7 @@ def main():
         first=10
     )
 
-    print("SOL Futures Analysis Bot is running...")
+    logger.info("bot_started")
     app.run_polling()
 
 
