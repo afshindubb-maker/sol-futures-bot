@@ -7,6 +7,7 @@ import threading
 import time
 import logging
 import random
+import re
 from concurrent.futures import ThreadPoolExecutor
 import requests
 import pandas as pd
@@ -21,11 +22,46 @@ load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN")
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s event=%(message)s"
+LOG_DATE_FORMAT = "%Y-%m-%dT%H:%M:%S"
+
+# Telegram's HTTP client normally logs full request URLs at INFO level.
+# Those URLs contain the bot token, so suppress request-detail logs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+TELEGRAM_API_URL_RE = re.compile(
+    r"(?i)(https?://api\.telegram\.org/bot)[^/\s\"']+"
+)
+TELEGRAM_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])\d{6,}:[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"
+)
+
+
+class SecretRedactingFormatter(logging.Formatter):
+    """Redact Telegram bot tokens from messages and formatted tracebacks."""
+
+    def format(self, record):
+        rendered = super().format(record)
+        if TOKEN:
+            rendered = rendered.replace(TOKEN, "[REDACTED_TELEGRAM_TOKEN]")
+        rendered = TELEGRAM_API_URL_RE.sub(
+            r"\1[REDACTED_TELEGRAM_TOKEN]", rendered
+        )
+        rendered = TELEGRAM_TOKEN_RE.sub("[REDACTED_TELEGRAM_TOKEN]", rendered)
+        return rendered
+
+
 logging.basicConfig(
     level=getattr(logging, LOG_LEVEL, logging.INFO),
-    format="%(asctime)s %(levelname)s %(name)s event=%(message)s",
-    datefmt="%Y-%m-%dT%H:%M:%S",
+    format=LOG_FORMAT,
+    datefmt=LOG_DATE_FORMAT,
 )
+for _handler in logging.getLogger().handlers:
+    _handler.setFormatter(
+        SecretRedactingFormatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
+    )
+
 logger = logging.getLogger("sol_futures_bot")
 
 BASE = "https://api.toobit.com"
