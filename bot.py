@@ -1,5 +1,7 @@
 import os
 import csv
+import json
+import tempfile
 import asyncio
 import threading
 import time
@@ -19,10 +21,9 @@ TOKEN = os.getenv("BOT_TOKEN")
 BASE = "https://api.toobit.com"
 SYMBOL = "SOL-SWAP-USDT"
 
-HISTORY_FILE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "signals.csv"
-)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+HISTORY_FILE = os.path.join(BASE_DIR, "signals.csv")
+STATE_FILE = os.path.join(BASE_DIR, "bot_state.json")
 
 CSV_FIELDS = [
     "time", "price", "direction", "bias",
@@ -32,8 +33,9 @@ CSV_FIELDS = [
 CHAT_IDS = set()
 LAST_ALERT_STATUS = {}
 
-# Protects CSV writes when manual and automatic analyses run close together.
+# Protects CSV and small state-file writes.
 HISTORY_LOCK = threading.Lock()
+STATE_LOCK = threading.RLock()
 
 # Toobit kline interval lengths in milliseconds.
 INTERVAL_MS = {
@@ -51,6 +53,113 @@ MAIN_MENU = ReplyKeyboardMarkup(
     resize_keyboard=True,
     is_persistent=True
 )
+
+
+def _write_state_locked():
+    """Atomically persist registered chats and last alert states."""
+    payload = {
+        "version": 1,
+        "chat_ids": sorted(int(chat_id) for chat_id in CHAT_IDS),
+        "last_alert_status": {
+            str(int(chat_id)): str(status)
+            for chat_id, status in LAST_ALERT_STATUS.items()
+        },
+    }
+
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            prefix=".bot_state_",
+            suffix=".tmp",
+            dir=BASE_DIR,
+            delete=False,
+        ) as temp_file:
+            temp_path = temp_file.name
+            json.dump(payload, temp_file, ensure_ascii=False, indent=2)
+            temp_file.write("\n")
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+
+        os.replace(temp_path, STATE_FILE)
+    except Exception:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+        raise
+
+
+def save_state():
+    """Save state without allowing a disk error to crash the bot."""
+    with STATE_LOCK:
+        try:
+            _write_state_locked()
+        except Exception as error:
+            print("State save error:", repr(error))
+
+
+def load_state():
+    """Restore registered chats and alert states after a restart/deploy."""
+    if not os.path.exists(STATE_FILE):
+        print("No saved bot state found; users will register with /start.")
+        return
+
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as state_file:
+            payload = json.load(state_file)
+
+        if not isinstance(payload, dict):
+            raise ValueError("Saved bot state must be a JSON object")
+
+        loaded_chat_ids = set()
+        for chat_id in payload.get("chat_ids", []):
+            try:
+                loaded_chat_ids.add(int(chat_id))
+            except (TypeError, ValueError):
+                continue
+
+        valid_statuses = {"WAIT_LONG", "WAIT_SHORT", "LONG", "SHORT", "NO TRADE"}
+        loaded_statuses = {}
+        raw_statuses = payload.get("last_alert_status", {})
+        if isinstance(raw_statuses, dict):
+            for chat_id, status in raw_statuses.items():
+                try:
+                    normalized_id = int(chat_id)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(status, str) and status in valid_statuses:
+                    loaded_statuses[normalized_id] = status
+
+        with STATE_LOCK:
+            CHAT_IDS.clear()
+            CHAT_IDS.update(loaded_chat_ids)
+            LAST_ALERT_STATUS.clear()
+            LAST_ALERT_STATUS.update(loaded_statuses)
+
+        print(
+            "Restored bot state:",
+            len(CHAT_IDS), "chat(s),",
+            len(LAST_ALERT_STATUS), "alert status record(s)."
+        )
+    except Exception as error:
+        # Do not overwrite a damaged state file automatically; preserve it for inspection.
+        print("State load error; starting with in-memory state:", repr(error))
+
+
+def register_chat(chat_id):
+    with STATE_LOCK:
+        CHAT_IDS.add(int(chat_id))
+        save_state()
+
+
+def set_alert_status(chat_id, status):
+    with STATE_LOCK:
+        LAST_ALERT_STATUS[int(chat_id)] = str(status)
+        save_state()
 
 
 def save_history(d):
@@ -322,7 +431,7 @@ def analyze_market():
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    CHAT_IDS.add(update.effective_chat.id)
+    register_chat(update.effective_chat.id)
 
     await update.message.reply_text(
         "سلام! ربات تحلیل فیوچرز SOL فعال است.\n\n"
@@ -344,7 +453,7 @@ async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    CHAT_IDS.add(update.effective_chat.id)
+    register_chat(update.effective_chat.id)
 
     await update.message.reply_text("در حال بررسی بازار SOL ...")
 
@@ -478,7 +587,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                 # Record a transition to NO TRADE without sending a message.
                 # This allows a later return to LONG/SHORT to trigger a fresh alert.
                 if status == "NO TRADE":
-                    LAST_ALERT_STATUS[chat_id] = status
+                    set_alert_status(chat_id, status)
                     continue
 
                 if status == "WAIT_LONG":
@@ -512,7 +621,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                         text=msg
                     )
                     # Update only after Telegram confirms successful send.
-                    LAST_ALERT_STATUS[chat_id] = status
+                    set_alert_status(chat_id, status)
                 except Exception as send_error:
                     print(f"Alert send error for chat {chat_id}:", repr(send_error))
 
@@ -548,6 +657,7 @@ def main():
     if not TOKEN:
         raise ValueError("BOT_TOKEN تنظیم نشده است")
 
+    load_state()
     app = Application.builder().token(TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
