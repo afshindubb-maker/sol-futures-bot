@@ -17,6 +17,7 @@ from telegram import Update, ReplyKeyboardMarkup
 from telegram.ext import (
     Application, CommandHandler, ContextTypes, MessageHandler, filters
 )
+from telegram.error import InvalidToken
 
 load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN")
@@ -775,9 +776,13 @@ def main():
         interval=300,
         first=10
     )
-
     logger.info("bot_started")
-    app.run_polling()
+    try:
+        app.run_polling()
+    except InvalidToken:
+        logger.error(
+            "telegram_token_rejected; update BOT_TOKEN in deployment environment"
+        )
 
 
 if __name__ == "__main__":
