@@ -55,14 +55,12 @@ jobs:
           import bot
 
           result = bot.analyze_market()
-
           assert isinstance(result, dict)
 
           required = [
               "price", "direction", "bias",
               "long", "short", "rsi", "atr", "volume"
           ]
-
           for key in required:
               assert key in result, f"Missing field: {key}"
 
@@ -84,7 +82,6 @@ jobs:
           if result["direction"] == "LONG":
               assert result["sl"] < price < result["tp1"]
               assert result["tp1"] < result["tp2"] < result["tp3"]
-
           elif result["direction"] == "SHORT":
               assert result["sl"] > price > result["tp1"]
               assert result["tp1"] > result["tp2"] > result["tp3"]
@@ -95,4 +92,66 @@ jobs:
           print("Short score:", result["short"])
           print("RSI:", rsi)
           print("ATR:", atr)
+          PY
+
+      - name: Test RSI edge cases
+        run: |
+          python - <<'PY'
+          import pandas as pd
+          import bot
+
+          def frame(closes):
+              return pd.DataFrame({
+                  "close": closes,
+                  "high": [value + 1 for value in closes],
+                  "low": [value - 1 for value in closes],
+              })
+
+          rising = bot.indicators(frame(list(range(100, 160))))
+          falling = bot.indicators(frame(list(range(160, 100, -1))))
+          flat = bot.indicators(frame([120] * 60))
+
+          assert rising["rsi"].iloc[-1] == 100
+          assert falling["rsi"].iloc[-1] == 0
+          assert flat["rsi"].iloc[-1] == 50
+          print("RSI edge cases: PASSED (rising=100, falling=0, flat=50)")
+          PY
+
+      - name: Test persistent bot state
+        run: |
+          python - <<'PY'
+          import os
+          import tempfile
+          import bot
+
+          original_state_file = bot.STATE_FILE
+          original_chat_ids = set(bot.CHAT_IDS)
+          original_alert_status = dict(bot.LAST_ALERT_STATUS)
+
+          try:
+              with tempfile.TemporaryDirectory() as temp_dir:
+                  bot.STATE_FILE = os.path.join(temp_dir, "bot_state.json")
+                  bot.CHAT_IDS.clear()
+                  bot.LAST_ALERT_STATUS.clear()
+
+                  test_chat_id = 123456789
+                  bot.register_chat(test_chat_id)
+                  bot.set_alert_status(test_chat_id, "WAIT_LONG")
+
+                  assert os.path.isfile(bot.STATE_FILE)
+
+                  bot.CHAT_IDS.clear()
+                  bot.LAST_ALERT_STATUS.clear()
+                  bot.load_state()
+
+                  assert bot.CHAT_IDS == {test_chat_id}
+                  assert bot.LAST_ALERT_STATUS == {test_chat_id: "WAIT_LONG"}
+
+              print("Persistent bot state: PASSED")
+          finally:
+              bot.STATE_FILE = original_state_file
+              bot.CHAT_IDS.clear()
+              bot.CHAT_IDS.update(original_chat_ids)
+              bot.LAST_ALERT_STATUS.clear()
+              bot.LAST_ALERT_STATUS.update(original_alert_status)
           PY
