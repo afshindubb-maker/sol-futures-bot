@@ -116,6 +116,52 @@ jobs:
           assert flat["rsi"].iloc[-1] == 50
           print("RSI edge cases: PASSED (rising=100, falling=0, flat=50)")
           PY
+          
+      - name: Test ADX and DMI indicators
+        run: |
+          python - <<'PY'
+          import math
+          import pandas as pd
+          import bot
+
+          def frame(closes):
+              return pd.DataFrame({
+                  "close": closes,
+                  "high": [value + 1 for value in closes],
+                  "low": [value - 1 for value in closes],
+              })
+
+          rising = bot.indicators(frame(list(range(100, 160))))
+          falling = bot.indicators(frame(list(range(160, 100, -1))))
+          flat = bot.indicators(frame([120] * 60))
+
+          columns = ["adx", "plus_di", "minus_di"]
+
+          for name, data in [
+              ("rising", rising),
+              ("falling", falling),
+              ("flat", flat),
+          ]:
+              for column in columns:
+                  values = data[column].astype(float)
+                  assert values.apply(math.isfinite).all(), (
+                      f"{name}: invalid values in {column}"
+                  )
+                  assert values.between(0, 100).all(), (
+                      f"{name}: out-of-range values in {column}"
+                  )
+
+          assert rising["plus_di"].iloc[-1] > rising["minus_di"].iloc[-1]
+          assert falling["minus_di"].iloc[-1] > falling["plus_di"].iloc[-1]
+
+          assert flat["plus_di"].iloc[-1] == 0
+          assert flat["minus_di"].iloc[-1] == 0
+          assert flat["adx"].iloc[-1] == 0
+
+          print("ADX and DMI tests: PASSED")
+          print("Rising, falling, and flat market checks passed.")
+          PY
+
 
       - name: Test persistent bot state
         run: |
