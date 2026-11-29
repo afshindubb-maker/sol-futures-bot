@@ -2340,6 +2340,69 @@ def _diagnostic_primary_blocker(row):
     return "تمام فیلترهای ورود تأیید شده"
 
 
+def _diagnostic_score_layers(row):
+    """Compare current 5-vote scoring with a grouped higher-timeframe shadow score.
+
+    The shadow score is research-only. It never feeds the entry engine.
+    EMA15m and EMA1h become one consensus vote; 5m EMA, MACD and RSI
+    remain separate short-term votes.
+    """
+    def ema_vote(timeframe):
+        fast = _diagnostic_number(row.get(f"ema20_{timeframe}"))
+        slow = _diagnostic_number(row.get(f"ema50_{timeframe}"))
+        if fast is None or slow is None:
+            return "UNKNOWN"
+        if fast > slow:
+            return "LONG"
+        if fast < slow:
+            return "SHORT"
+        return "NEUTRAL"
+
+    ema_15m = ema_vote("15m")
+    ema_1h = ema_vote("1h")
+    if ema_15m == ema_1h and ema_15m in ("LONG", "SHORT"):
+        higher_tf_bias = ema_15m
+    elif "UNKNOWN" in (ema_15m, ema_1h):
+        higher_tf_bias = "UNKNOWN"
+    elif ema_15m != ema_1h and "NEUTRAL" not in (ema_15m, ema_1h):
+        higher_tf_bias = "CONFLICT"
+    else:
+        higher_tf_bias = "MIXED"
+
+    short_long = 0
+    short_short = 0
+    ema_5m = ema_vote("5m")
+    if ema_5m == "LONG":
+        short_long += 1
+    elif ema_5m == "SHORT":
+        short_short += 1
+
+    macd = _diagnostic_number(row.get("macd_5m"))
+    macd_signal = _diagnostic_number(row.get("macd_signal_5m"))
+    if macd is not None and macd_signal is not None:
+        if macd > macd_signal:
+            short_long += 1
+        elif macd < macd_signal:
+            short_short += 1
+
+    rsi = _diagnostic_number(row.get("rsi_5m"))
+    if rsi is not None:
+        if 50 < rsi < 70:
+            short_long += 1
+        elif 30 < rsi < 50:
+            short_short += 1
+
+    higher_long_vote = 1 if higher_tf_bias == "LONG" else 0
+    higher_short_vote = 1 if higher_tf_bias == "SHORT" else 0
+    return {
+        "higher_tf_bias": higher_tf_bias,
+        "short_term_long": short_long,
+        "short_term_short": short_short,
+        "shadow_long": higher_long_vote + short_long,
+        "shadow_short": higher_short_vote + short_short,
+    }
+
+
 def build_diagnostics_summary(path=DIAGNOSTICS_FILE):
     """Summarize unique 5-minute analysis windows, ignoring repeated runs."""
     if not os.path.exists(path) or os.path.getsize(path) == 0:
@@ -2442,7 +2505,42 @@ def build_diagnostics_summary(path=DIAGNOSTICS_FILE):
     if average_volume_ratio is not None:
         lines.append(f"• میانگین نسبت حجم: {average_volume_ratio:.3f} برابر")
 
-    lines.extend(["━━━━━━━━━━━━━━", "🕒 آخرین بازه‌های مستقل:"])
+    # Research-only score audit: group the two correlated higher-timeframe EMA
+    # votes into one consensus vote, then compare against the existing 5-vote
+    # score. No entry threshold or trade decision is changed.
+    score_audits = [_diagnostic_score_layers(row) for row in samples]
+    htf_counts = Counter(item["higher_tf_bias"] for item in score_audits)
+    short_term_long = sum(
+        item["short_term_long"] > item["short_term_short"]
+        for item in score_audits
+    )
+    short_term_short = sum(
+        item["short_term_short"] > item["short_term_long"]
+        for item in score_audits
+    )
+    score_conflicts = sum(
+        item["higher_tf_bias"] in ("LONG", "SHORT")
+        and (
+            (item["higher_tf_bias"] == "LONG"
+             and item["short_term_short"] > item["short_term_long"])
+            or (item["higher_tf_bias"] == "SHORT"
+                and item["short_term_long"] > item["short_term_short"])
+        )
+        for item in score_audits
+    )
+    lines.extend([
+        "━━━━━━━━━━━━━━",
+        "🧪 ممیزی امتیازدهی (آزمایشی و بدون اثر بر ورود):",
+        "• مدل فعلی: EMAهای 15m و 1h دو رأی مستقل از ۵ رأی دارند.",
+        "• مدل مقایسه‌ای: اگر EMAهای 15m و 1h هم‌جهت باشند، با هم فقط یک رأی می‌گیرند؛ EMA 5m، MACD و RSI سه رأی کوتاه‌مدت باقی می‌مانند (مجموع ۴ رأی).",
+        f"• زمینه بالاتر: لانگ {htf_counts.get('LONG', 0)} | شورت {htf_counts.get('SHORT', 0)} | تعارض {htf_counts.get('CONFLICT', 0)} | ترکیبی/نامشخص {htf_counts.get('MIXED', 0) + htf_counts.get('UNKNOWN', 0)} از {sample_count}",
+        f"• جهت غالب کوتاه‌مدت: لانگ {short_term_long} | شورت {short_term_short} از {sample_count}",
+        f"• تعارض زمینه بالاتر با رأی کوتاه‌مدت: {score_conflicts} از {sample_count}",
+        "این مدل مقایسه‌ای فقط برای بررسی وزن EMAهای تایم‌فریم بالاتر است؛ امتیاز اصلی، حداقل ۴ از ۵ و شروط ورود تغییر نکرده‌اند.",
+        "━━━━━━━━━━━━━━",
+        "🕒 آخرین بازه‌های مستقل:",
+    ])
+    audit_by_identity = {id(row): audit for row, audit in zip(samples, score_audits)}
     for row in samples[-5:][::-1]:
         timestamp_text = str(row.get("time", "نامشخص"))
         if len(timestamp_text) > 19:
@@ -2452,9 +2550,23 @@ def build_diagnostics_summary(path=DIAGNOSTICS_FILE):
         short_value = _diagnostic_number(row.get("short_score")) or 0
         price_text = f"{price_value:.4f}" if price_value is not None else "نامشخص"
         blocker = _diagnostic_primary_blocker(row)
+        audit = audit_by_identity.get(id(row), {})
+        htf_label = {
+            "LONG": "بالا: لانگ",
+            "SHORT": "بالا: شورت",
+            "CONFLICT": "بالا: تعارض",
+            "MIXED": "بالا: ترکیبی",
+            "UNKNOWN": "بالا: نامشخص",
+        }.get(audit.get("higher_tf_bias"), "بالا: نامشخص")
         lines.append(
             f"• {timestamp_text} | قیمت {price_text} | "
-            f"L {long_value:.0f}/5 - S {short_value:.0f}/5 | {blocker}"
+            f"مدل فعلی L {long_value:.0f}/5-S {short_value:.0f}/5 | {blocker}"
+        )
+        lines.append(
+            f"  مدل مقایسه‌ای L {audit.get('shadow_long', 0)}/4-"
+            f"S {audit.get('shadow_short', 0)}/4 | {htf_label} | "
+            f"کوتاه‌مدت L {audit.get('short_term_long', 0)}/3-"
+            f"S {audit.get('short_term_short', 0)}/3"
         )
 
     lines.extend([
