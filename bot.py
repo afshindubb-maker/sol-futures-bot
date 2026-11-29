@@ -530,6 +530,7 @@ async def openmarket_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 
+
 def get_openmarket_open_interest():
     api_key = os.getenv("OPENMARKET_API_KEY")
 
@@ -537,72 +538,210 @@ def get_openmarket_open_interest():
         raise RuntimeError("OPENMARKET_API_KEY تنظیم نشده است")
 
     now_seconds = int(time.time())
+    end_seconds = (now_seconds // 300) * 300
+    from_seconds = end_seconds - 3600
 
-    response = requests.get(
-        "https://api.openmarket.xyz/v1/points",
-        params={
-            "type": "OPEN_INTEREST_AGG",
-            "exchange": "BINANCE_FUTURES",
-            "rawSymbol": "SOLUSDT",
-            "interval": "FIVE_MINUTES",
-            "from": now_seconds - 3600,
-            "period": 3600,
-        },
-        headers={"X-OpenMarket-Key": api_key},
-        timeout=15,
-    )
+    base_params = {
+        "type": "OPEN_INTEREST_AGG",
+        "exchange": "BINANCE_FUTURES",
+        "rawSymbol": "SOLUSDT",
+        "interval": "FIVE_MINUTES",
+        "from": from_seconds,
+        "period": 3600,
+    }
 
-    response.raise_for_status()
-    payload = response.json()
+    headers = {"X-OpenMarket-Key": api_key}
+    url = "https://api.openmarket.xyz/v1/points"
 
-    if not isinstance(payload, dict):
-        raise ValueError("ساختار پاسخ OpenMarket نامعتبر است")
+    def fetch_oi(params):
+        response = requests.get(
+            url,
+            params=params,
+            headers=headers,
+            timeout=15,
+        )
+        response.raise_for_status()
+        payload = response.json()
 
-    series = payload.get("series", [])
+        if not isinstance(payload, dict):
+            raise ValueError("ساختار پاسخ OpenMarket نامعتبر است")
 
-    for item in series:
-        market = item.get("id", {})
+        series = payload.get("series", [])
 
-        if (
-            market.get("exchange") == "BINANCE_FUTURES"
-            and market.get("rawSymbol") == "SOLUSDT"
-        ):
+        if not isinstance(series, list):
+            raise ValueError("ساختار سری OI نامعتبر است")
+
+        records = {}
+
+        for item in series:
+            if not isinstance(item, dict):
+                continue
+
+            market = item.get("id", {})
+
+            if not isinstance(market, dict):
+                continue
+
+            if (
+                market.get("exchange") != "BINANCE_FUTURES"
+                or market.get("rawSymbol") != "SOLUSDT"
+            ):
+                continue
+
             points = item.get("points", [])
 
-            valid_points = []
             for entry in points:
+                if not isinstance(entry, dict):
+                    continue
+
                 point = entry.get("Point", {})
-                value = point.get("close")
 
-                if value is not None:
-                    valid_points.append((point, float(value)))
+                if not isinstance(point, dict):
+                    continue
 
-            if not valid_points:
-                raise ValueError("داده معتبر Open Interest پیدا نشد")
+                timestamp = point.get("timestamp", {})
 
-            latest_point, latest_value = valid_points[-1]
+                if isinstance(timestamp, dict):
+                    timestamp = timestamp.get("s")
 
-            timestamp = latest_point.get("timestamp", {})
-            timestamp_seconds = (
-                timestamp.get("s")
-                if isinstance(timestamp, dict)
-                else None
-            )
+                try:
+                    timestamp = int(timestamp)
+                    open_value = point.get("open")
+                    close_value = float(point["close"])
 
-            return {
-                "symbol": "SOLUSDT",
-                "exchange": "BINANCE_FUTURES",
-                "interval": "FIVE_MINUTES",
-                "open_interest": latest_value,
-                "timestamp": timestamp_seconds,
-                "points_received": len(valid_points),
-            }
+                    if open_value is not None:
+                        open_value = float(open_value)
 
-    raise ValueError("سری Open Interest برای SOLUSDT پیدا نشد")
+                except (TypeError, ValueError, KeyError):
+                    continue
+
+                if not (
+                    from_seconds <= timestamp
+                    and timestamp + 300 <= end_seconds
+                    and close_value > 0
+                ):
+                    continue
+
+                if open_value is not None and open_value <= 0:
+                    continue
+
+                records[timestamp] = {
+                    "open": open_value,
+                    "close": close_value,
+                }
+
+        if not records:
+            raise ValueError("داده Open Interest پیدا نشد")
+
+        return records
+
+    # Request 1: raw OI in SOL.
+    raw_records = fetch_oi(base_params)
+
+    # Request 2: USD-normalized OI.
+    usd_params = dict(base_params)
+    usd_params["transform.normalize.quote"] = "USD"
+    usd_records = fetch_oi(usd_params)
+
+    # Compare only timestamps present in both responses.
+    common_times = sorted(
+        set(raw_records).intersection(usd_records)
+    )
+
+    expected_times = list(range(from_seconds, end_seconds, 300))
+
+    if common_times != expected_times:
+        missing = len(set(expected_times) - set(common_times))
+        raise ValueError(
+            f"داده یک ساعت کامل نیست؛ "
+            f"۱۲ نقطه لازم است و {len(common_times)} نقطه دریافت شد. "
+            f"نقاط مفقود: {missing}"
+        )
+
+    first_time = common_times[0]
+    first_time = common_times[0]
+    last_time = common_times[-1]
+
+    raw_start = raw_records[first_time]["open"]
+    raw_end = raw_records[last_time]["close"]
+
+    usd_start = usd_records[first_time]["open"]
+    usd_end = usd_records[last_time]["close"]
+
+    if any(value is None for value in [
+        raw_start, raw_end, usd_start, usd_end
+    ]):
+        raise ValueError("مقدار باز یا بسته OI ناقص است")
+
+    raw_change = raw_end - raw_start
+    usd_change = usd_end - usd_start
+
+    raw_change_pct = raw_change / raw_start * 100
+    usd_change_pct = usd_change / usd_start * 100
+
+    rising = 0
+    falling = 0
+    unchanged = 0
+
+    for previous_time, current_time in zip(
+        common_times, common_times[1:]
+    ):
+        previous = raw_records[previous_time]["close"]
+        current = raw_records[current_time]["close"]
+
+        if current > previous:
+            rising += 1
+        elif current < previous:
+            falling += 1
+        else:
+            unchanged += 1
+
+    if raw_change > 0:
+        direction = "INCREASED"
+    elif raw_change < 0:
+        direction = "DECREASED"
+    else:
+        direction = "UNCHANGED"
+
+    if rising > falling:
+        interval_bias = "MORE_RISING"
+    elif falling > rising:
+        interval_bias = "MORE_FALLING"
+    else:
+        interval_bias = "MIXED"
+
+    return {
+        "symbol": "SOLUSDT",
+        "exchange": "BINANCE_FUTURES",
+        "interval": "FIVE_MINUTES",
+
+        "start_oi_sol": raw_start,
+        "end_oi_sol": raw_end,
+        "change_oi_sol": raw_change,
+        "change_oi_sol_pct": raw_change_pct,
+
+        "start_oi_usd": usd_start,
+        "end_oi_usd": usd_end,
+        "change_oi_usd": usd_change,
+        "change_oi_usd_pct": usd_change_pct,
+
+        "change_direction": direction,
+        "interval_bias": interval_bias,
+
+        "rising_intervals": rising,
+        "falling_intervals": falling,
+        "unchanged_intervals": unchanged,
+
+        "points_received": len(common_times),
+        "start_timestamp": first_time,
+        "end_timestamp": last_time + 300,
+    }
+
+
 
 async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "در حال دریافت Open Interest از OpenMarket ..."
+        "در حال دریافت Open Interest دلاری و خام از OpenMarket ..."
     )
 
     try:
@@ -610,25 +749,66 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
             get_openmarket_open_interest
         )
 
+        direction_labels = {
+            "INCREASED": "افزایش",
+            "DECREASED": "کاهش",
+            "UNCHANGED": "بدون تغییر",
+        }
+
+        bias_labels = {
+            "MORE_RISING": "غلبه بازه‌های افزایشی",
+            "MORE_FALLING": "غلبه بازه‌های کاهشی",
+            "MIXED": "ترکیبی",
+        }
+
+        start_time = time.strftime(
+            "%Y-%m-%d %H:%M UTC",
+            time.gmtime(data["start_timestamp"])
+        )
+
+        end_time = time.strftime(
+            "%Y-%m-%d %H:%M UTC",
+            time.gmtime(data["end_timestamp"])
+        )
+
         message = (
-            "✅ دریافت Open Interest موفق بود\n"
+            "✅ تحلیل Open Interest موفق بود\n"
             "━━━━━━━━━━━━━━\n"
             f"صرافی: {data['exchange']}\n"
             f"نماد: {data['symbol']}\n"
-            f"تایم‌فریم: {data['interval']}\n"
-            f"آخرین مقدار OI: {data['open_interest']:,.4f}\n"
-            f"تعداد نقاط دریافتی: {data['points_received']}\n"
-            f"زمان داده (Unix): {data['timestamp']}\n"
+            "بازه: یک ساعت / کندل ۵ دقیقه\n"
             "━━━━━━━━━━━━━━\n"
-            "این داده فقط برای آزمایش است."
+            "💵 Open Interest دلاری\n"
+            f"ابتدا: ${data['start_oi_usd']:,.2f}\n"
+            f"پایان: ${data['end_oi_usd']:,.2f}\n"
+            f"تغییر: ${data['change_oi_usd']:+,.2f}\n"
+            f"درصد تغییر: {data['change_oi_usd_pct']:+.3f}%\n"
+            "━━━━━━━━━━━━━━\n"
+            "📊 Open Interest خام\n"
+            f"ابتدا: {data['start_oi_sol']:,.4f} SOL\n"
+            f"پایان: {data['end_oi_sol']:,.4f} SOL\n"
+            f"تغییر: {data['change_oi_sol']:+,.4f} SOL\n"
+            f"درصد تغییر: {data['change_oi_sol_pct']:+.3f}%\n"
+            "━━━━━━━━━━━━━━\n"
+            f"جهت تغییر: {direction_labels[data['change_direction']]}\n"
+            f"وضعیت بازه‌ها: {bias_labels[data['interval_bias']]}\n"
+            f"بازه‌های افزایشی: {data['rising_intervals']}\n"
+            f"بازه‌های کاهشی: {data['falling_intervals']}\n"
+            f"بازه‌های بدون تغییر: {data['unchanged_intervals']}\n"
+            f"نقاط مشترک: {data['points_received']}\n"
+            "━━━━━━━━━━━━━━\n"
+            f"شروع: {start_time}\n"
+            f"پایان: {end_time}\n"
+            "⚠️ این اطلاعات صرفاً آزمایشی است."
         )
 
         await update.message.reply_text(message)
 
         logger.info(
-            "openmarket_oi_test_success symbol=%s points=%d",
-            data["symbol"],
+            "openmarket_oi_test_success points=%d "
+            "oi_change_pct=%.4f",
             data["points_received"],
+            data["change_oi_sol_pct"],
         )
 
     except requests.HTTPError as error:
@@ -638,14 +818,24 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         logger.warning("openmarket_oi_http_error status=%d", status)
         await update.message.reply_text(
-            f"❌ خطای دریافت Open Interest. HTTP {status}"
+            f"خطای دریافت Open Interest. HTTP {status}"
+        )
+
+    except requests.RequestException as error:
+        logger.warning(
+            "openmarket_oi_network_error type=%s",
+            type(error).__name__,
+        )
+        await update.message.reply_text(
+            "ارتباط شبکه با OpenMarket برقرار نشد."
         )
 
     except Exception as error:
         logger.exception("openmarket_oi_test_failed")
         await update.message.reply_text(
-            f"❌ دریافت OI ناموفق بود: {type(error).__name__}"
+            f"آزمایش Open Interest ناموفق بود: {type(error).__name__}"
         )
+
 
 def indicators(df):
     close = df["close"]
