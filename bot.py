@@ -99,6 +99,15 @@ LAST_ALERT_STATUS = {}
 HISTORY_LOCK = threading.Lock()
 STATE_LOCK = threading.RLock()
 
+# OpenMarket data is anchored to completed 5-minute buckets. A successful
+# response is reused only while that exact one-hour window remains current.
+# Separate locks provide single-flight fetching for OI and CVD independently.
+OPENMARKET_CACHE = {"oi": None, "cvd": None}
+OPENMARKET_CACHE_LOCKS = {
+    "oi": threading.Lock(),
+    "cvd": threading.Lock(),
+}
+
 INTERVAL_MS = {
     "5m": 5 * 60 * 1000,
     "15m": 15 * 60 * 1000,
@@ -701,7 +710,7 @@ async def openmarket_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------------------------------------------------------------------------
 # OpenMarket Open Interest: raw SOL and USD-normalized values
 # ---------------------------------------------------------------------------
-def get_openmarket_open_interest():
+def _fetch_openmarket_open_interest():
     headers = _openmarket_headers()
     now_seconds = int(time.time())
     end_seconds = (
@@ -874,12 +883,79 @@ def get_openmarket_open_interest():
     }
 
 
+def _get_openmarket_cached(cache_name, fetch_function, force_refresh=False):
+    """Return validated data for the current closed 5-minute window.
+
+    Failed or incomplete fetches are never cached. The lock prevents parallel
+    analyses from issuing duplicate requests for the same data window.
+    """
+    if cache_name not in OPENMARKET_CACHE:
+        raise ValueError("نوع کش OpenMarket ناشناخته است")
+
+    lock = OPENMARKET_CACHE_LOCKS[cache_name]
+    with lock:
+        current_window_end = (
+            int(time.time()) // OPENMARKET_INTERVAL_SECONDS
+        ) * OPENMARKET_INTERVAL_SECONDS
+        cached = OPENMARKET_CACHE[cache_name]
+
+        if (
+            not force_refresh
+            and cached is not None
+            and cached.get("window_end") == current_window_end
+        ):
+            result = dict(cached["data"])
+            result["cache_hit"] = True
+            result["cache_age_seconds"] = max(
+                0.0, time.time() - cached["stored_at"]
+            )
+            logger.info(
+                "openmarket_cache_hit dataset=%s window_end=%d age_s=%.1f",
+                cache_name, current_window_end, result["cache_age_seconds"],
+            )
+            return result
+
+        # Fetchers calculate their own window boundary. Verify that the result
+        # belongs to a completed window and matches its declared end.
+        data = fetch_function()
+        data_end = data.get("end_timestamp") if isinstance(data, dict) else None
+        if not isinstance(data_end, (int, float)):
+            raise ValueError("زمان پایان داده OpenMarket معتبر نیست")
+        data_end = int(data_end)
+        now_bucket = (
+            int(time.time()) // OPENMARKET_INTERVAL_SECONDS
+        ) * OPENMARKET_INTERVAL_SECONDS
+        if data_end != now_bucket:
+            raise ValueError("بازه داده OpenMarket هنگام دریافت تغییر کرد؛ دریافت مجدد لازم است")
+
+        stored_at = time.time()
+        OPENMARKET_CACHE[cache_name] = {
+            "window_end": data_end,
+            "stored_at": stored_at,
+            "data": dict(data),
+        }
+        result = dict(data)
+        result["cache_hit"] = False
+        result["cache_age_seconds"] = 0.0
+        logger.info(
+            "openmarket_cache_refresh dataset=%s window_end=%d",
+            cache_name, data_end,
+        )
+        return result
+
+
+def get_openmarket_open_interest(force_refresh=False):
+    return _get_openmarket_cached(
+        "oi", _fetch_openmarket_open_interest, force_refresh=force_refresh
+    )
+
+
 async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "در حال دریافت Open Interest دلاری و خام از OpenMarket ..."
     )
     try:
-        data = await asyncio.to_thread(get_openmarket_open_interest)
+        data = await asyncio.to_thread(get_openmarket_open_interest, True)
         direction_labels = {
             "INCREASED": "افزایش",
             "DECREASED": "کاهش",
@@ -955,7 +1031,7 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
 # ---------------------------------------------------------------------------
 # OpenMarket trade-side volume: one-hour net delta (CVD-style measure)
 # ---------------------------------------------------------------------------
-def get_openmarket_cvd():
+def _fetch_openmarket_cvd():
     headers = _openmarket_headers()
     end_seconds = (int(time.time()) // 300) * 300
     from_seconds = end_seconds - 3600
@@ -1079,12 +1155,18 @@ def get_openmarket_cvd():
     }
 
 
+def get_openmarket_cvd(force_refresh=False):
+    return _get_openmarket_cached(
+        "cvd", _fetch_openmarket_cvd, force_refresh=force_refresh
+    )
+
+
 async def openmarket_cvd_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "در حال دریافت CVD یک‌ساعته از OpenMarket ..."
     )
     try:
-        data = await asyncio.to_thread(get_openmarket_cvd)
+        data = await asyncio.to_thread(get_openmarket_cvd, True)
         direction_labels = {
             "BUY_DOMINANT": "غلبه خریداران",
             "SELL_DOMINANT": "غلبه فروشندگان",
@@ -1374,6 +1456,10 @@ def analyze_market():
         "confirmation_available": confirmation_available,
         "oi_error": oi_error,
         "cvd_error": cvd_error,
+        "oi_cache_hit": bool(oi_data.get("cache_hit", False)) if oi_data else False,
+        "cvd_cache_hit": bool(cvd_data.get("cache_hit", False)) if cvd_data else False,
+        "oi_cache_age_seconds": float(oi_data.get("cache_age_seconds", 0.0)) if oi_data else None,
+        "cvd_cache_age_seconds": float(cvd_data.get("cache_age_seconds", 0.0)) if cvd_data else None,
         "long_oi_ok": long_oi_ok,
         "short_oi_ok": short_oi_ok,
         "long_cvd_ok": long_cvd_ok,
@@ -1419,12 +1505,14 @@ def analyze_market():
         "volume_ok=%s vwap_position=%s vwap_distance_pct=%.3f "
         "oi_available=%s oi_change_sol_pct=%s oi_interval_bias=%s "
         "cvd_available=%s cvd_delta_pct=%s cvd_direction=%s "
+        "oi_cache_hit=%s cvd_cache_hit=%s "
         "long_confirmation=%s short_confirmation=%s",
         direction, bias, long_score, short_score, volume_ok,
         result["vwap_position"], result["vwap_distance_pct"],
         oi_available, result.get("oi_change_sol_pct"),
         result.get("oi_interval_bias"), cvd_available,
         result.get("cvd_net_delta_pct"), result.get("cvd_direction"),
+        result["oi_cache_hit"], result["cvd_cache_hit"],
         result["long_confirmation"], result["short_confirmation"],
     )
     save_history(result)
