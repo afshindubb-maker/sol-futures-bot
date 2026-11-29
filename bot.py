@@ -75,7 +75,7 @@ for _handler in logging.getLogger().handlers:
     )
 
 logger = logging.getLogger("sol_futures_bot")
-BOT_BUILD = "stage7-shadow-testing"
+BOT_BUILD = "stage7-shadow-net-cvd-fix"
 
 TOOBIT_BASE = "https://api.toobit.com"
 TOOBIT_SYMBOL = "SOL-SWAP-USDT"
@@ -1702,7 +1702,7 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
         "candle_close_time_utc": _shadow_utc_iso(candle_close_seconds),
         "symbol": TOOBIT_SYMBOL,
         "direction": direction,
-        "candidate_trigger": "DMI_5M_15M_AND_CVD_ALIGNMENT",
+        "candidate_trigger": "DMI_5M_15M_AND_NET_CVD_DIRECTION",
         "entry_reference": "CLOSED_5M_CANDLE_CLOSE",
         "entry_price": f"{float(entry_price):.10f}",
         "actual_direction": data.get("direction", ""),
@@ -1742,13 +1742,14 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
 def update_shadow_testing(data, five_minute_frame):
     """Create rejected pressure candidates and measure 15/30/60m candle-close returns.
 
-    Candidate trigger is deliberately independent of score, volume, VWAP and OI:
-    both 5m+15m DMI and CVD must agree. Those remaining gates are stored as
-    metadata so their value can be evaluated later. This function never changes
-    the production direction or creates an exchange order.
+    Candidate trigger is deliberately independent of score, volume, VWAP,
+    OI, and the stricter CVD interval-majority confirmation. Both 5m+15m DMI
+    and the net CVD direction must agree. The stricter long_cvd_ok/short_cvd_ok
+    flags are stored as metadata so their value can be evaluated later. This
+    function never changes the production direction or creates an exchange order.
     """
     if five_minute_frame is None or five_minute_frame.empty:
-        return {"created": 0, "updated": 0}
+        return {"detected": 0, "created": 0, "updated": 0}
 
     latest = five_minute_frame.iloc[-1]
     try:
@@ -1756,20 +1757,28 @@ def update_shadow_testing(data, five_minute_frame):
         entry_price = float(latest["close"])
     except (TypeError, ValueError, KeyError):
         logger.warning("shadow_testing_skipped invalid_latest_candle")
-        return {"created": 0, "updated": 0}
+        return {"detected": 0, "created": 0, "updated": 0}
     if not math.isfinite(entry_price) or entry_price <= 0:
         logger.warning("shadow_testing_skipped invalid_entry_price")
-        return {"created": 0, "updated": 0}
+        return {"detected": 0, "created": 0, "updated": 0}
 
     candidates = []
-    # Only rejected shadow candidates are tracked. A real LONG/SHORT signal is
-    # not duplicated in this research-only ledger.
-    if bool(data.get("long_dmi_ok")) and bool(data.get("long_cvd_ok")):
+    # Use the sign of net CVD flow for the shadow trigger, not the stricter
+    # interval-majority confirmation used by the real entry engine. This lets
+    # the shadow ledger measure whether that stricter CVD filter is useful.
+    # Only rejected candidates are tracked; real signals are not duplicated.
+    cvd_direction = data.get("cvd_direction")
+    cvd_available = bool(data.get("cvd_available"))
+
+    long_cvd_pressure = cvd_available and cvd_direction == "BUY_DOMINANT"
+    short_cvd_pressure = cvd_available and cvd_direction == "SELL_DOMINANT"
+
+    if bool(data.get("long_dmi_ok")) and long_cvd_pressure:
         if data.get("direction") != "LONG":
             candidates.append(_shadow_make_candidate(
                 data, "LONG", candle_open_ms, entry_price
             ))
-    if bool(data.get("short_dmi_ok")) and bool(data.get("short_cvd_ok")):
+    if bool(data.get("short_dmi_ok")) and short_cvd_pressure:
         if data.get("direction") != "SHORT":
             candidates.append(_shadow_make_candidate(
                 data, "SHORT", candle_open_ms, entry_price
@@ -1786,6 +1795,7 @@ def update_shadow_testing(data, five_minute_frame):
     closed_candles["_end_ms"] = candle_end_ms
     closed_candles = closed_candles.sort_values("_end_ms")
 
+    detected = len(candidates)
     created = 0
     updated = 0
     with SHADOW_LOCK:
@@ -1857,7 +1867,7 @@ def update_shadow_testing(data, five_minute_frame):
             "shadow_testing_updated created=%d updated=%d total=%d",
             created, updated, len(rows),
         )
-    return {"created": created, "updated": updated}
+    return {"detected": detected, "created": created, "updated": updated}
 
 
 # ---------------------------------------------------------------------------
@@ -2161,6 +2171,7 @@ def analyze_market():
         result["long_confirmation"], result["short_confirmation"],
     )
     shadow_stats = update_shadow_testing(result, frames["5m"])
+    result["shadow_candidates_detected"] = shadow_stats["detected"]
     result["shadow_candidates_created"] = shadow_stats["created"]
     result["shadow_samples_updated"] = shadow_stats["updated"]
 
@@ -2341,6 +2352,24 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"هدف سوم: {data['tp3']:.4f}\n"
                 "━━━━━━━━━━━━━━\n"
                 "⚠️ بدون اجرای سفارش واقعی"
+            )
+
+        shadow_detected = int(data.get("shadow_candidates_detected", 0))
+        shadow_created = int(data.get("shadow_candidates_created", 0))
+        if shadow_created:
+            message += (
+                f"\n🧪 Shadow: {shadow_created} فرصت فرضی جدید ثبت شد. "
+                "برای مشاهده وضعیت: /shadow_summary"
+            )
+        elif shadow_detected:
+            message += (
+                "\n🧪 Shadow: این فرصت قبلاً برای همین کندل ثبت شده است؛ "
+                "نمونه تکراری ساخته نشد."
+            )
+        else:
+            message += (
+                "\n🧪 Shadow: در کندل بسته‌شده فعلی، هم‌جهتی DMI و جهت خالص CVD "
+                "برای ثبت فرصت فرضی کامل نبود."
             )
 
         await update.message.reply_text(message)
@@ -2888,7 +2917,8 @@ def build_shadow_summary(path=SHADOW_FILE):
         "━━━━━━━━━━━━━━",
         f"نامزدهای فرضی ثبت‌شده: {len(rows)}",
         f"لانگ: {long_count} | شورت: {short_count}",
-        "مبنای ثبت: هم‌جهتی DMI در ۵m و ۱۵m به‌همراه CVD.",
+        "مبنای ثبت: هم‌جهتی DMI در ۵m و ۱۵m به‌همراه جهت خالص CVD؛ "
+        "تأیید سخت‌گیرانه تعداد بازه‌های CVD جداگانه ارزیابی می‌شود.",
         "این نامزدها سیگنال ورود نیستند و سفارش واقعی ندارند.",
         "━━━━━━━━━━━━━━",
         "🔎 علت رد شدن در موتور اصلی:",
