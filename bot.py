@@ -433,9 +433,9 @@ def get_toobit_daily_vwap():
         raise ValueError("داده کافی برای محاسبه VWAP وجود ندارد")
 
     candles = request_json(
-        BASE + "/quote/v1/klines",
+        TOOBIT_BASE + "/quote/v1/klines",
         params={
-            "symbol": SYMBOL,
+            "symbol": TOOBIT_SYMBOL,
             "interval": "5m",
             "startTime": session_start_ms,
             "endTime": end_exclusive_ms,
@@ -504,7 +504,7 @@ def get_toobit_daily_vwap():
         position = "AT"
 
     return {
-        "symbol": SYMBOL,
+        "symbol": TOOBIT_SYMBOL,
         "exchange": "TOOBIT",
         "interval": "5m",
         "anchor": "UTC_DAY",
