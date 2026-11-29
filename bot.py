@@ -10,10 +10,10 @@ import random
 import re
 import math
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 
 import requests
 import pandas as pd
-from datetime import datetime
 from dotenv import load_dotenv
 from telegram import Update, ReplyKeyboardMarkup
 from telegram.ext import (
@@ -87,14 +87,15 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HISTORY_FILE = os.path.join(BASE_DIR, "signals.csv")
 STATE_FILE = os.path.join(BASE_DIR, "bot_state.json")
 
+# Keep the existing CSV schema compatible with previously saved history files.
 CSV_FIELDS = [
     "time", "price", "direction", "bias",
     "long", "short", "rsi", "volume",
     "atr", "sl", "tp1", "tp2", "tp3",
 ]
+
 CHAT_IDS = set()
 LAST_ALERT_STATUS = {}
-
 HISTORY_LOCK = threading.Lock()
 STATE_LOCK = threading.RLock()
 
@@ -104,6 +105,16 @@ INTERVAL_MS = {
     "1h": 60 * 60 * 1000,
 }
 RETRYABLE_HTTP_STATUSES = {408, 429, 500, 502, 503, 504}
+
+VALID_ALERT_STATUSES = {
+    "WAIT_LONG",
+    "WAIT_SHORT",
+    "WAIT_VWAP_LONG",
+    "WAIT_VWAP_SHORT",
+    "LONG",
+    "SHORT",
+    "NO TRADE",
+}
 
 MAIN_MENU = ReplyKeyboardMarkup(
     [
@@ -245,9 +256,6 @@ def load_state():
             except (TypeError, ValueError):
                 continue
 
-        valid_statuses = {
-            "WAIT_LONG", "WAIT_SHORT", "LONG", "SHORT", "NO TRADE"
-        }
         loaded_statuses = {}
         raw_statuses = payload.get("last_alert_status", {})
         if isinstance(raw_statuses, dict):
@@ -256,7 +264,7 @@ def load_state():
                     normalized_id = int(chat_id)
                 except (TypeError, ValueError):
                     continue
-                if isinstance(status, str) and status in valid_statuses:
+                if isinstance(status, str) and status in VALID_ALERT_STATUSES:
                     loaded_statuses[normalized_id] = status
 
         with STATE_LOCK:
@@ -287,6 +295,7 @@ def set_alert_status(chat_id, status):
 
 
 def save_history(data):
+    """Append a signal row without changing the existing CSV column layout."""
     row = {
         "time": datetime.now().astimezone().isoformat(timespec="seconds"),
         "price": data["price"],
@@ -327,7 +336,7 @@ def get_candles(interval):
 
     interval_ms = INTERVAL_MS[interval]
     end_time = int(time.time() * 1000)
-    start_time = end_time - interval_ms * 160 
+    start_time = end_time - interval_ms * 160
     data = request_json(
         TOOBIT_BASE + "/quote/v1/klines",
         params={
@@ -406,7 +415,7 @@ def get_market_price():
 
 
 # ---------------------------------------------------------------------------
-# OpenMarket authentication and discovery test
+# OpenMarket authentication and Toobit daily VWAP
 # ---------------------------------------------------------------------------
 def _openmarket_headers():
     api_key = os.getenv("OPENMARKET_API_KEY")
@@ -415,7 +424,7 @@ def _openmarket_headers():
     return {"X-OpenMarket-Key": api_key}
 
 
-def get_toobit_daily_vwap():
+def get_toobit_daily_vwap(current_price=None):
     interval_ms = 5 * 60 * 1000
     now_ms = int(time.time() * 1000)
 
@@ -424,7 +433,6 @@ def get_toobit_daily_vwap():
 
     # End at the latest fully closed 5-minute boundary.
     end_exclusive_ms = (now_ms // interval_ms) * interval_ms
-
     expected_times = list(
         range(session_start_ms, end_exclusive_ms, interval_ms)
     )
@@ -449,11 +457,9 @@ def get_toobit_daily_vwap():
         raise ValueError("ساختار کندل‌های Toobit نامعتبر است")
 
     records = {}
-
     for candle in candles:
         if not isinstance(candle, (list, tuple)) or len(candle) < 11:
             continue
-
         try:
             timestamp = int(candle[0])
             base_volume = float(candle[5])
@@ -464,8 +470,10 @@ def get_toobit_daily_vwap():
         if not (
             session_start_ms <= timestamp
             and timestamp + interval_ms <= end_exclusive_ms
-            and 0 <= base_volume < float("inf")
-            and 0 <= quote_volume < float("inf")
+            and math.isfinite(base_volume)
+            and math.isfinite(quote_volume)
+            and base_volume >= 0
+            and quote_volume >= 0
         ):
             continue
 
@@ -483,7 +491,6 @@ def get_toobit_daily_vwap():
     total_base_volume = sum(
         item["base_volume"] for item in records.values()
     )
-
     total_quote_volume = sum(
         item["quote_volume"] for item in records.values()
     )
@@ -493,9 +500,13 @@ def get_toobit_daily_vwap():
 
     vwap = total_quote_volume / total_base_volume
 
-    current_price = get_market_price()
-    distance_pct = ((current_price / vwap) - 1) * 100
+    if current_price is None:
+        current_price = get_market_price()
+    current_price = float(current_price)
+    if not math.isfinite(current_price) or current_price <= 0:
+        raise ValueError("قیمت برای محاسبه فاصله از VWAP نامعتبر است")
 
+    distance_pct = ((current_price / vwap) - 1) * 100
     if current_price > vwap:
         position = "ABOVE"
     elif current_price < vwap:
@@ -519,30 +530,25 @@ def get_toobit_daily_vwap():
         "end_timestamp": end_exclusive_ms // 1000,
     }
 
+
 async def toobit_vwap_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "در حال محاسبه VWAP روزانه SOL از Toobit ..."
     )
-
     try:
-        data = await asyncio.to_thread(
-            get_toobit_daily_vwap
-        )
-
+        data = await asyncio.to_thread(get_toobit_daily_vwap)
         position_labels = {
             "ABOVE": "بالاتر از VWAP",
             "BELOW": "پایین‌تر از VWAP",
             "AT": "برابر با VWAP",
         }
-
         start_time = time.strftime(
             "%Y-%m-%d %H:%M UTC",
-            time.gmtime(data["start_timestamp"])
+            time.gmtime(data["start_timestamp"]),
         )
-
         end_time = time.strftime(
             "%Y-%m-%d %H:%M UTC",
-            time.gmtime(data["end_timestamp"])
+            time.gmtime(data["end_timestamp"]),
         )
 
         message = (
@@ -566,28 +572,28 @@ async def toobit_vwap_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"پایان: {end_time}\n"
             "⚠️ این اطلاعات صرفاً آزمایشی است."
         )
-
         await update.message.reply_text(message)
-
         logger.info(
             "toobit_vwap_test_success position=%s distance_pct=%.4f candles=%d",
             data["position"],
             data["distance_pct"],
             data["candles_received"],
         )
-
     except requests.RequestException:
         logger.exception("toobit_vwap_request_failed")
         await update.message.reply_text(
             "❌ دریافت اطلاعات VWAP از Toobit ناموفق بود."
         )
-
     except Exception as error:
         logger.exception("toobit_vwap_test_failed")
         await update.message.reply_text(
             f"❌ آزمایش VWAP ناموفق بود: {type(error).__name__}"
         )
 
+
+# ---------------------------------------------------------------------------
+# OpenMarket discovery / authentication test
+# ---------------------------------------------------------------------------
 def check_openmarket_connection():
     headers = _openmarket_headers()
     markets_response = requests.get(
@@ -665,7 +671,8 @@ async def openmarket_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(message)
         logger.info(
             "openmarket_test_success markets=%d remaining=%s",
-            len(markets), data["remaining"]
+            len(markets),
+            data["remaining"],
         )
     except requests.HTTPError as error:
         status = error.response.status_code if error.response is not None else 0
@@ -677,10 +684,8 @@ async def openmarket_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             detail = f"خطای HTTP از OpenMarket: {status}"
         await update.message.reply_text("❌ اتصال کامل نشد.\n" + detail)
-    except requests.RequestException as error:
-        logger.warning(
-            "openmarket_network_error type=%s", type(error).__name__
-        )
+    except requests.RequestException:
+        logger.exception("openmarket_network_error")
         await update.message.reply_text(
             "❌ ارتباط شبکه با OpenMarket برقرار نشد."
         )
@@ -697,7 +702,9 @@ async def openmarket_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def get_openmarket_open_interest():
     headers = _openmarket_headers()
     now_seconds = int(time.time())
-    end_seconds = (now_seconds // OPENMARKET_INTERVAL_SECONDS) * OPENMARKET_INTERVAL_SECONDS
+    end_seconds = (
+        now_seconds // OPENMARKET_INTERVAL_SECONDS
+    ) * OPENMARKET_INTERVAL_SECONDS
     from_seconds = end_seconds - 3600
 
     base_params = {
@@ -712,7 +719,10 @@ def get_openmarket_open_interest():
 
     def fetch_oi(params):
         response = requests.get(
-            url, params=params, headers=headers, timeout=15
+            url,
+            params=params,
+            headers=headers,
+            timeout=15,
         )
         response.raise_for_status()
         payload = response.json()
@@ -801,9 +811,10 @@ def get_openmarket_open_interest():
 
     if any(value is None for value in (raw_start, raw_end, usd_start, usd_end)):
         raise ValueError("مقدار باز یا بسته OI ناقص است")
-    if any(not math.isfinite(value) or value <= 0 for value in (
-        raw_start, raw_end, usd_start, usd_end
-    )):
+    if any(
+        not math.isfinite(value) or value <= 0
+        for value in (raw_start, raw_end, usd_start, usd_end)
+    ):
         raise ValueError("مقدار OI نامعتبر است")
 
     raw_change = raw_end - raw_start
@@ -878,10 +889,12 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
             "MIXED": "ترکیبی",
         }
         start_time = time.strftime(
-            "%Y-%m-%d %H:%M UTC", time.gmtime(data["start_timestamp"])
+            "%Y-%m-%d %H:%M UTC",
+            time.gmtime(data["start_timestamp"]),
         )
         end_time = time.strftime(
-            "%Y-%m-%d %H:%M UTC", time.gmtime(data["end_timestamp"])
+            "%Y-%m-%d %H:%M UTC",
+            time.gmtime(data["end_timestamp"]),
         )
         message = (
             "✅ دریافت Open Interest موفق بود\n"
@@ -916,7 +929,8 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text(message)
         logger.info(
             "openmarket_oi_test_success points=%d oi_change_pct=%.4f",
-            data["points_received"], data["change_oi_sol_pct"]
+            data["points_received"],
+            data["change_oi_sol_pct"],
         )
     except requests.HTTPError as error:
         status = error.response.status_code if error.response is not None else 0
@@ -924,7 +938,7 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text(
             f"❌ خطای دریافت Open Interest. HTTP {status}"
         )
-    except requests.RequestException as error:
+    except requests.RequestException:
         logger.exception("openmarket_oi_network_error")
         await update.message.reply_text(
             "❌ ارتباط شبکه با OpenMarket برقرار نشد."
@@ -1075,10 +1089,12 @@ async def openmarket_cvd_test(update: Update, context: ContextTypes.DEFAULT_TYPE
             "BALANCED": "تعادل خرید و فروش",
         }
         start_time = time.strftime(
-            "%Y-%m-%d %H:%M UTC", time.gmtime(data["start_timestamp"])
+            "%Y-%m-%d %H:%M UTC",
+            time.gmtime(data["start_timestamp"]),
         )
         end_time = time.strftime(
-            "%Y-%m-%d %H:%M UTC", time.gmtime(data["end_timestamp"])
+            "%Y-%m-%d %H:%M UTC",
+            time.gmtime(data["end_timestamp"]),
         )
         message = (
             "✅ تحلیل جریان سفارش SOL\n"
@@ -1109,14 +1125,14 @@ async def openmarket_cvd_test(update: Update, context: ContextTypes.DEFAULT_TYPE
         await update.message.reply_text(message)
         logger.info(
             "openmarket_cvd_test_success direction=%s delta_pct=%.4f points=%d",
-            data["direction"], data["net_delta_pct"], data["points_received"]
+            data["direction"],
+            data["net_delta_pct"],
+            data["points_received"],
         )
     except requests.HTTPError as error:
         status = error.response.status_code if error.response is not None else 0
         logger.warning("openmarket_cvd_http_error status=%d", status)
-        await update.message.reply_text(
-            f"خطای دریافت CVD. HTTP {status}"
-        )
+        await update.message.reply_text(f"خطای دریافت CVD. HTTP {status}")
     except requests.RequestException:
         logger.exception("openmarket_cvd_network_error")
         await update.message.reply_text(
@@ -1130,7 +1146,7 @@ async def openmarket_cvd_test(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 # ---------------------------------------------------------------------------
-# Technical indicators and current Toobit signal logic (unchanged)
+# Technical indicators
 # ---------------------------------------------------------------------------
 def indicators(frame):
     close = frame["close"]
@@ -1191,20 +1207,26 @@ def indicators(frame):
     return frame
 
 
+# ---------------------------------------------------------------------------
+# Main multi-timeframe analysis with daily VWAP confirmation
+# ---------------------------------------------------------------------------
 def analyze_market():
     # Fetch independent market-data requests concurrently.
-    with ThreadPoolExecutor(max_workers=4) as executor:
+    with ThreadPoolExecutor(max_workers=5) as executor:
         candle_futures = {
             "5m": executor.submit(get_candles, "5m"),
             "15m": executor.submit(get_candles, "15m"),
             "1h": executor.submit(get_candles, "1h"),
         }
         price_future = executor.submit(get_market_price)
+        price = price_future.result()
+        vwap_future = executor.submit(get_toobit_daily_vwap, price)
+
         frames = {
             timeframe: indicators(future.result())
             for timeframe, future in candle_futures.items()
         }
-        price = price_future.result()
+        vwap_data = vwap_future.result()
 
     a = frames["5m"].iloc[-1]
     b = frames["15m"].iloc[-1]
@@ -1254,17 +1276,38 @@ def analyze_market():
     atr = float(a["atr"])
     if not math.isfinite(atr) or atr <= 0:
         raise ValueError("محاسبه ATR نامعتبر است")
-    if pd.isna(a["rsi"]) or pd.isna(a["ema20"]) or pd.isna(a["ema50"]):
+    if (
+        pd.isna(a["rsi"])
+        or pd.isna(a["ema20"])
+        or pd.isna(a["ema50"])
+        or pd.isna(a["macd"])
+        or pd.isna(a["signal"])
+    ):
         raise ValueError("یکی از اندیکاتورهای اصلی مقدار معتبر ندارد")
 
+    # Always initialize direction before applying the conditions.
     direction = "NO TRADE"
     bias = "NEUTRAL"
+
+    # LONG: score + volume + daily VWAP must all agree.
     if long_score >= 4 and long_score > short_score:
         bias = "LONG"
-        direction = "LONG" if volume_ok else "WAIT_VOLUME"
+        if not volume_ok:
+            direction = "WAIT_VOLUME"
+        elif vwap_data["position"] != "ABOVE":
+            direction = "WAIT_VWAP"
+        else:
+            direction = "LONG"
+
+    # SHORT: score + volume + daily VWAP must all agree.
     elif short_score >= 4 and short_score > long_score:
         bias = "SHORT"
-        direction = "SHORT" if volume_ok else "WAIT_VOLUME"
+        if not volume_ok:
+            direction = "WAIT_VOLUME"
+        elif vwap_data["position"] != "BELOW":
+            direction = "WAIT_VWAP"
+        else:
+            direction = "SHORT"
 
     result = {
         "price": price,
@@ -1275,8 +1318,12 @@ def analyze_market():
         "rsi": float(a["rsi"]),
         "atr": atr,
         "volume": volume_ok,
+        "vwap": float(vwap_data["vwap"]),
+        "vwap_distance_pct": float(vwap_data["distance_pct"]),
+        "vwap_position": vwap_data["position"],
     }
 
+    # ADX / DI values are used below by the analysis log, so add them here.
     for timeframe, row in [("5m", a), ("15m", b), ("1h", c)]:
         result[f"adx_{timeframe}"] = float(row["adx"])
         result[f"plus_di_{timeframe}"] = float(row["plus_di"])
@@ -1296,15 +1343,28 @@ def analyze_market():
     logger.info(
         "analysis_complete direction=%s bias=%s "
         "long_score=%d short_score=%d volume_ok=%s "
+        "vwap_position=%s vwap_distance_pct=%.3f "
         "adx_5m=%.2f plus_di_5m=%.2f minus_di_5m=%.2f "
         "adx_15m=%.2f plus_di_15m=%.2f minus_di_15m=%.2f "
         "adx_1h=%.2f plus_di_1h=%.2f minus_di_1h=%.2f",
-        result["direction"], result["bias"],
-        result["long"], result["short"], result["volume"],
-        result["adx_5m"], result["plus_di_5m"], result["minus_di_5m"],
-        result["adx_15m"], result["plus_di_15m"], result["minus_di_15m"],
-        result["adx_1h"], result["plus_di_1h"], result["minus_di_1h"],
+        result["direction"],
+        result["bias"],
+        result["long"],
+        result["short"],
+        result["volume"],
+        result["vwap_position"],
+        result["vwap_distance_pct"],
+        result["adx_5m"],
+        result["plus_di_5m"],
+        result["minus_di_5m"],
+        result["adx_15m"],
+        result["plus_di_15m"],
+        result["minus_di_15m"],
+        result["adx_1h"],
+        result["plus_di_1h"],
+        result["minus_di_1h"],
     )
+
     save_history(result)
     return result
 
@@ -1338,6 +1398,12 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("در حال بررسی بازار SOL ...")
     try:
         data = await asyncio.to_thread(analyze_market)
+        position_text = {
+            "ABOVE": "بالاتر از VWAP",
+            "BELOW": "پایین‌تر از VWAP",
+            "AT": "روی VWAP",
+        }.get(data["vwap_position"], "نامشخص")
+
         message = (
             "📊 تحلیل فیوچرز SOL\n"
             "━━━━━━━━━━━━━━\n"
@@ -1347,12 +1413,22 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"امتیاز لانگ: {data['long']}/5\n"
             f"امتیاز شورت: {data['short']}/5\n"
             f"تأیید حجم: {'بله' if data['volume'] else 'خیر'}\n"
+            f"VWAP روزانه: {data['vwap']:.4f} USDT\n"
+            f"فاصله از VWAP: {data['vwap_distance_pct']:+.3f}%\n"
+            f"موقعیت قیمت: {position_text}\n"
             "━━━━━━━━━━━━━━\n"
         )
+
         if data["direction"] == "WAIT_VOLUME":
             message += (
                 f"👀 تمایل بازار: {data['bias']}\n"
                 "⏳ منتظر تأیید حجم هستیم.\n"
+                "فعلاً سیگنال ورود صادر نشده."
+            )
+        elif data["direction"] == "WAIT_VWAP":
+            message += (
+                f"👀 تمایل بازار: {data['bias']}\n"
+                "⏳ هنوز VWAP روزانه جهت معامله را تأیید نکرده است.\n"
                 "فعلاً سیگنال ورود صادر نشده."
             )
         elif data["direction"] == "NO TRADE":
@@ -1371,6 +1447,7 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "━━━━━━━━━━━━━━\n"
                 "⚠️ بدون اجرای سفارش واقعی"
             )
+
         await update.message.reply_text(message)
     except Exception:
         logger.exception("analysis_error")
@@ -1386,7 +1463,13 @@ async def history(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "هنوز تاریخچه‌ای ثبت نشده است. ابتدا /analyze را اجرا کن."
             )
             return
-        with open(HISTORY_FILE, "r", newline="", encoding="utf-8-sig") as csv_file:
+
+        with open(
+            HISTORY_FILE,
+            "r",
+            newline="",
+            encoding="utf-8-sig",
+        ) as csv_file:
             rows = list(csv.DictReader(csv_file))
         if not rows:
             await update.message.reply_text("تاریخچه خالی است.")
@@ -1394,14 +1477,19 @@ async def history(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         message = "📚 پنج تحلیل آخر SOL\n━━━━━━━━━━━━━━\n"
         for row in rows[-5:][::-1]:
-            if row["direction"] == "LONG":
+            direction = row.get("direction", "")
+            bias = row.get("bias", "")
+            if direction == "LONG":
                 status = "سیگنال لانگ"
-            elif row["direction"] == "SHORT":
+            elif direction == "SHORT":
                 status = "سیگنال شورت"
-            elif row["direction"] == "WAIT_VOLUME":
-                status = f"انتظار حجم ({row['bias']})"
+            elif direction == "WAIT_VOLUME":
+                status = f"انتظار حجم ({bias})"
+            elif direction == "WAIT_VWAP":
+                status = f"انتظار تأیید VWAP ({bias})"
             else:
                 status = "عدم ورود"
+
             message += (
                 f"\n🕒 {row['time']}\n"
                 f"قیمت: {float(row['price']):.4f}\n"
@@ -1431,8 +1519,11 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
     async with lock:
         try:
             data = await asyncio.to_thread(analyze_market)
+
             if data["direction"] == "WAIT_VOLUME":
                 status = "WAIT_" + data["bias"]
+            elif data["direction"] == "WAIT_VWAP":
+                status = "WAIT_VWAP_" + data["bias"]
             elif data["direction"] in ("LONG", "SHORT"):
                 status = data["direction"]
             else:
@@ -1460,18 +1551,38 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                         "⏳ منتظر تأیید حجم هستیم.\n"
                         "فعلاً ورود نکن."
                     )
+                elif status == "WAIT_VWAP_LONG":
+                    message = (
+                        "👀 هشدار پایش خودکار SOL\n"
+                        "تمایل بازار: لانگ\n"
+                        "⏳ قیمت هنوز بالاتر از VWAP روزانه تثبیت نشده است.\n"
+                        "فعلاً سیگنال ورود صادر نشده."
+                    )
+                elif status == "WAIT_VWAP_SHORT":
+                    message = (
+                        "👀 هشدار پایش خودکار SOL\n"
+                        "تمایل بازار: شورت\n"
+                        "⏳ قیمت هنوز پایین‌تر از VWAP روزانه تثبیت نشده است.\n"
+                        "فعلاً سیگنال ورود صادر نشده."
+                    )
                 else:
                     message = (
                         f"🚨 سیگنال آزمایشی {status}\n"
                         f"قیمت مرجع: {data['price']:.4f}\n"
+                        f"VWAP روزانه: {data['vwap']:.4f}\n"
+                        f"فاصله از VWAP: {data['vwap_distance_pct']:+.3f}%\n"
                         f"حد ضرر: {data['sl']:.4f}\n"
                         f"هدف اول: {data['tp1']:.4f}\n"
                         f"هدف دوم: {data['tp2']:.4f}\n"
                         f"هدف سوم: {data['tp3']:.4f}\n"
                         "⚠️ بدون اجرای سفارش واقعی"
                     )
+
                 try:
-                    await context.bot.send_message(chat_id=chat_id, text=message)
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=message,
+                    )
                     set_alert_status(chat_id, status)
                 except Exception:
                     logger.exception("alert_send_failed")
@@ -1482,12 +1593,12 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "راهنمای ربات تحلیل فیوچرز SOL\n\n"
-        "📊 تحلیل بازار SOL: بررسی چندتایم‌فریمی بازار\n"
+        "📊 تحلیل بازار SOL: بررسی چندتایم‌فریمی بازار همراه VWAP روزانه\n"
         "💰 قیمت لحظه‌ای: دریافت قیمت SOL از Toobit\n"
         "📜 پنج تحلیل آخر: نمایش تاریخچه تحلیل‌ها\n\n"
         "دستورهای متنی: /price ، /analyze ، /history ، /help\n"
-        "آزمایش OpenMarket: /openmarket_test ، /openmarket_oi_test ، "
-        "/openmarket_cvd_test",
+        "آزمایش‌ها: /toobit_vwap_test ، /openmarket_test ، "
+        "/openmarket_oi_test ، /openmarket_cvd_test",
         reply_markup=MAIN_MENU,
     )
 
@@ -1519,9 +1630,15 @@ def validate_handlers():
         "openmarket_cvd_test": openmarket_cvd_test,
         "toobit_vwap_test": toobit_vwap_test,
     }
-    missing = [name for name, callback in required_handlers.items() if not callable(callback)]
+    missing = [
+        name
+        for name, callback in required_handlers.items()
+        if not callable(callback)
+    ]
     if missing:
-        raise RuntimeError("توابع فرمان تعریف نشده‌اند: " + ", ".join(missing))
+        raise RuntimeError(
+            "توابع فرمان تعریف نشده‌اند: " + ", ".join(missing)
+        )
 
 
 def main():
@@ -1541,7 +1658,9 @@ def main():
     app.add_handler(CommandHandler("openmarket_oi_test", openmarket_oi_test))
     app.add_handler(CommandHandler("openmarket_cvd_test", openmarket_cvd_test))
     app.add_handler(CommandHandler("toobit_vwap_test", toobit_vwap_test))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router)
+    )
 
     app.job_queue.run_repeating(
         automatic_check,
