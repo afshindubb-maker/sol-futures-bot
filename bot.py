@@ -427,6 +427,17 @@ def check_openmarket_connection():
         for item in symbols
         if isinstance(item, dict)
     ]
+            sol_markets = [
+        {
+            "exchange": item.get("exchange"),
+            "rawSymbol": item.get("rawSymbol"),
+            "normalizedSymbol": item.get("normalizedSymbol"),
+            "category": item.get("category"),
+        }
+        for item in symbols
+        if isinstance(item, dict)
+    ]
+
         if not sol_markets:
             raise ValueError("SOL Perpetual در Binance Futures پیدا نشد")
     # Check API usage without consuming data-query weight.
