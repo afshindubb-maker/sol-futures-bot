@@ -382,6 +382,143 @@ def get_market_price():
     if not pd.notna(price) or price <= 0:
         raise ValueError("قیمت دریافتی نامعتبر است")
     return price
+    
+def check_openmarket_connection():
+    api_key = os.getenv("OPENMARKET_API_KEY")
+
+    if not api_key:
+        raise RuntimeError("OPENMARKET_API_KEY تنظیم نشده است")
+
+    headers = {
+        "X-OpenMarket-Key": api_key
+    }
+
+    # Discover SOL perpetual markets on Binance Futures.
+    markets_response = requests.get(
+        "https://api.openmarket.xyz/v1/markets",
+        params={
+            "exchange": "BINANCE_FUTURES",
+            "coin": "SOL",
+            "category": "PERPETUAL",
+            "pageSize": 10,
+        },
+        headers=headers,
+        timeout=12,
+    )
+    markets_response.raise_for_status()
+
+    markets_data = markets_response.json()
+
+    if not isinstance(markets_data, dict):
+        raise ValueError("ساختار پاسخ OpenMarket نامعتبر است")
+
+    symbols = markets_data.get("symbols", [])
+
+    if not isinstance(symbols, list):
+        raise ValueError("فهرست بازارهای OpenMarket نامعتبر است")
+
+    sol_markets = [
+        {
+            "exchange": item.get("exchange"),
+            "rawSymbol": item.get("rawSymbol"),
+            "normalizedSymbol": item.get("normalizedSymbol"),
+            "category": item.get("category"),
+        }
+        for item in symbols
+        if isinstance(item, dict)
+    ]
+        if not sol_markets:
+        raise ValueError("SOL Perpetual در Binance Futures پیدا نشد")
+
+    # Check API usage without consuming data-query weight.
+    usage_response = requests.get(
+        "https://api.openmarket.xyz/v1/usage",
+        headers=headers,
+        timeout=12,
+    )
+    usage_response.raise_for_status()
+
+    usage = usage_response.json()
+
+    if not isinstance(usage, dict):
+        raise ValueError("ساختار سهمیه OpenMarket نامعتبر است")
+
+    return {
+        "authenticated": True,
+        "sol_markets": sol_markets,
+        "limit": usage.get("limit"),
+        "remaining": usage.get("remaining"),
+        "used": usage.get("used"),
+    }
+async def openmarket_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "در حال بررسی اتصال OpenMarket ..."
+    )
+
+    try:
+        data = await asyncio.to_thread(check_openmarket_connection)
+
+        markets = data["sol_markets"]
+
+        market_text = "\n".join(
+            f"• {item.get('rawSymbol')} | {item.get('category')}"
+            for item in markets[:5]
+        )
+
+        message = (
+            "✅ اتصال OpenMarket موفق بود\n"
+            "━━━━━━━━━━━━━━\n"
+            f"وضعیت احراز هویت: موفق\n"
+            f"تعداد بازارهای SOL: {len(markets)}\n"
+            f"بازارهای پیدا شده:\n{market_text}\n"
+            "━━━━━━━━━━━━━━\n"
+            f"سهمیه کل: {data['limit']}\n"
+            f"سهمیه باقی‌مانده: {data['remaining']}\n"
+            f"مصرف‌شده: {data['used']}\n"
+        )
+
+        await update.message.reply_text(message)
+
+        logger.info(
+            "openmarket_test_success markets=%d remaining=%s",
+            len(markets),
+            data["remaining"],
+        )
+
+    except requests.HTTPError as error:
+        status = (
+            error.response.status_code
+            if error.response is not None else 0
+        )
+
+        logger.warning("openmarket_http_error status=%d", status)
+
+        if status in (401, 403):
+            message = "کلید API نامعتبر است یا دسترسی لازم را ندارد."
+        elif status == 429:
+            message = "محدودیت درخواست OpenMarket فعال شده است."
+        else:
+            message = f"خطای HTTP از OpenMarket: {status}"
+
+        await update.message.reply_text(
+            "❌ اتصال کامل نشد.\n" + message
+        )
+
+    except requests.RequestException as error:
+        logger.warning(
+            "openmarket_network_error type=%s",
+            type(error).__name__,
+        )
+        await update.message.reply_text(
+            "❌ ارتباط شبکه با OpenMarket برقرار نشد."
+        )
+
+    except Exception as error:
+        logger.exception("openmarket_test_failed")
+        await update.message.reply_text(
+            f"❌ آزمایش ناموفق بود: {type(error).__name__}"
+        )
+
 
 
 
@@ -852,6 +989,7 @@ def main():
     app.add_handler(CommandHandler("analyze", analyze))
     app.add_handler(CommandHandler("history", history))
     app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("openmarket_test", openmarket_test))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
 
     app.job_queue.run_repeating(
