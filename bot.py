@@ -770,12 +770,12 @@ def main():
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
 
-    # بررسی خودکار هر ۵ دقیقه (منطق امتیازدهی و آستانه‌ها فعلاً تغییر نکرده‌اند)
     app.job_queue.run_repeating(
         automatic_check,
         interval=300,
         first=10
     )
+
     logger.info("bot_started")
     try:
         app.run_polling()
