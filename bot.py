@@ -74,7 +74,7 @@ for _handler in logging.getLogger().handlers:
     )
 
 logger = logging.getLogger("sol_futures_bot")
-BOT_BUILD = "stage2-entry-diagnostics"
+BOT_BUILD = "stage3-diagnostic-history"
 
 TOOBIT_BASE = "https://api.toobit.com"
 TOOBIT_SYMBOL = "SOL-SWAP-USDT"
@@ -91,6 +91,7 @@ MIN_ADX_15M_FOR_ENTRY = 18.0
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HISTORY_FILE = os.path.join(BASE_DIR, "signals.csv")
+DIAGNOSTICS_FILE = os.path.join(BASE_DIR, "analysis_diagnostics.csv")
 STATE_FILE = os.path.join(BASE_DIR, "bot_state.json")
 
 # Keep the existing CSV schema compatible with previously saved history files.
@@ -100,9 +101,36 @@ CSV_FIELDS = [
     "atr", "sl", "tp1", "tp2", "tp3",
 ]
 
+# A separate, append-only research log. The existing signals.csv schema remains
+# unchanged for backward compatibility.
+DIAGNOSTICS_FIELDS = [
+    "time", "bot_build", "symbol", "price", "direction", "bias",
+    "long_score", "short_score", "score_breakdown",
+    "rsi_5m", "ema20_5m", "ema50_5m",
+    "ema20_15m", "ema50_15m", "ema20_1h", "ema50_1h",
+    "macd_5m", "macd_signal_5m",
+    "current_volume_5m", "average_volume_20_5m", "volume_ratio", "volume_ok",
+    "atr_5m", "vwap_daily", "vwap_distance_pct", "vwap_position",
+    "adx_5m", "min_adx_5m", "plus_di_5m", "minus_di_5m",
+    "adx_15m", "min_adx_15m", "plus_di_15m", "minus_di_15m",
+    "adx_1h", "plus_di_1h", "minus_di_1h",
+    "trend_strength_5m_ok", "trend_strength_15m_ok",
+    "long_dmi_5m_ok", "long_dmi_15m_ok",
+    "short_dmi_5m_ok", "short_dmi_15m_ok",
+    "oi_available", "oi_change_sol_pct", "oi_change_usd_pct",
+    "oi_interval_bias", "oi_rising_intervals", "oi_falling_intervals",
+    "long_oi_ok", "short_oi_ok", "oi_error", "oi_cache_hit",
+    "cvd_available", "cvd_net_delta_pct", "cvd_direction",
+    "cvd_positive_intervals", "cvd_negative_intervals",
+    "long_cvd_ok", "short_cvd_ok", "cvd_error", "cvd_cache_hit",
+    "confirmation_available", "long_confirmation", "short_confirmation",
+    "sl", "tp1", "tp2", "tp3",
+]
+
 CHAT_IDS = set()
 LAST_ALERT_STATUS = {}
 HISTORY_LOCK = threading.Lock()
+DIAGNOSTICS_LOCK = threading.Lock()
 STATE_LOCK = threading.RLock()
 
 # OpenMarket data is anchored to completed 5-minute buckets. A successful
@@ -345,6 +373,105 @@ def save_history(data):
             if not file_exists or os.path.getsize(HISTORY_FILE) == 0:
                 writer.writeheader()
             writer.writerow(row)
+
+
+
+def save_diagnostics(data):
+    """Append a complete decision snapshot without changing signals.csv."""
+    row = {
+        "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "bot_build": BOT_BUILD,
+        "symbol": TOOBIT_SYMBOL,
+        "price": data.get("price"),
+        "direction": data.get("direction"),
+        "bias": data.get("bias"),
+        "long_score": data.get("long"),
+        "short_score": data.get("short"),
+        "score_breakdown": json.dumps(
+            data.get("score_breakdown", []), ensure_ascii=False
+        ),
+        "rsi_5m": data.get("rsi"),
+        "ema20_5m": data.get("ema20_5m"),
+        "ema50_5m": data.get("ema50_5m"),
+        "ema20_15m": data.get("ema20_15m"),
+        "ema50_15m": data.get("ema50_15m"),
+        "ema20_1h": data.get("ema20_1h"),
+        "ema50_1h": data.get("ema50_1h"),
+        "macd_5m": data.get("macd_5m"),
+        "macd_signal_5m": data.get("macd_signal_5m"),
+        "current_volume_5m": data.get("current_volume_5m"),
+        "average_volume_20_5m": data.get("average_volume_20_5m"),
+        "volume_ratio": data.get("volume_ratio"),
+        "volume_ok": data.get("volume"),
+        "atr_5m": data.get("atr"),
+        "vwap_daily": data.get("vwap"),
+        "vwap_distance_pct": data.get("vwap_distance_pct"),
+        "vwap_position": data.get("vwap_position"),
+        "adx_5m": data.get("adx_5m"),
+        "min_adx_5m": data.get("min_adx_5m"),
+        "plus_di_5m": data.get("plus_di_5m"),
+        "minus_di_5m": data.get("minus_di_5m"),
+        "adx_15m": data.get("adx_15m"),
+        "min_adx_15m": data.get("min_adx_15m"),
+        "plus_di_15m": data.get("plus_di_15m"),
+        "minus_di_15m": data.get("minus_di_15m"),
+        "adx_1h": data.get("adx_1h"),
+        "plus_di_1h": data.get("plus_di_1h"),
+        "minus_di_1h": data.get("minus_di_1h"),
+        "trend_strength_5m_ok": data.get("trend_strength_5m_ok"),
+        "trend_strength_15m_ok": data.get("trend_strength_15m_ok"),
+        "long_dmi_5m_ok": data.get("long_dmi_5m_ok"),
+        "long_dmi_15m_ok": data.get("long_dmi_15m_ok"),
+        "short_dmi_5m_ok": data.get("short_dmi_5m_ok"),
+        "short_dmi_15m_ok": data.get("short_dmi_15m_ok"),
+        "oi_available": data.get("oi_available"),
+        "oi_change_sol_pct": data.get("oi_change_sol_pct"),
+        "oi_change_usd_pct": data.get("oi_change_usd_pct"),
+        "oi_interval_bias": data.get("oi_interval_bias"),
+        "oi_rising_intervals": data.get("oi_rising_intervals"),
+        "oi_falling_intervals": data.get("oi_falling_intervals"),
+        "long_oi_ok": data.get("long_oi_ok"),
+        "short_oi_ok": data.get("short_oi_ok"),
+        "oi_error": data.get("oi_error"),
+        "oi_cache_hit": data.get("oi_cache_hit"),
+        "cvd_available": data.get("cvd_available"),
+        "cvd_net_delta_pct": data.get("cvd_net_delta_pct"),
+        "cvd_direction": data.get("cvd_direction"),
+        "cvd_positive_intervals": data.get("cvd_positive_intervals"),
+        "cvd_negative_intervals": data.get("cvd_negative_intervals"),
+        "long_cvd_ok": data.get("long_cvd_ok"),
+        "short_cvd_ok": data.get("short_cvd_ok"),
+        "cvd_error": data.get("cvd_error"),
+        "cvd_cache_hit": data.get("cvd_cache_hit"),
+        "confirmation_available": data.get("confirmation_available"),
+        "long_confirmation": data.get("long_confirmation"),
+        "short_confirmation": data.get("short_confirmation"),
+        "sl": data.get("sl", ""),
+        "tp1": data.get("tp1", ""),
+        "tp2": data.get("tp2", ""),
+        "tp3": data.get("tp3", ""),
+    }
+
+    try:
+        with DIAGNOSTICS_LOCK:
+            file_exists = os.path.exists(DIAGNOSTICS_FILE)
+            with open(
+                DIAGNOSTICS_FILE,
+                "a",
+                newline="",
+                encoding="utf-8-sig",
+            ) as csv_file:
+                writer = csv.DictWriter(
+                    csv_file,
+                    fieldnames=DIAGNOSTICS_FIELDS,
+                    extrasaction="ignore",
+                )
+                if not file_exists or os.path.getsize(DIAGNOSTICS_FILE) == 0:
+                    writer.writeheader()
+                writer.writerow(row)
+    except Exception:
+        # Diagnostic logging must never stop an otherwise valid analysis.
+        logger.exception("diagnostics_save_failed")
 
 
 # ---------------------------------------------------------------------------
@@ -1481,6 +1608,14 @@ def analyze_market():
     volume_ok = bool(
         pd.notna(average_volume) and a["volume"] > average_volume * 1.2
     )
+    average_volume_value = (
+        float(average_volume) if pd.notna(average_volume) else None
+    )
+    volume_ratio = (
+        float(a["volume"] / average_volume)
+        if pd.notna(average_volume) and average_volume > 0
+        else None
+    )
     atr = float(a["atr"])
     if not math.isfinite(atr) or atr <= 0:
         raise ValueError("محاسبه ATR نامعتبر است")
@@ -1555,6 +1690,17 @@ def analyze_market():
         "rsi": float(a["rsi"]),
         "atr": atr,
         "volume": volume_ok,
+        "current_volume_5m": float(a["volume"]),
+        "average_volume_20_5m": average_volume_value,
+        "volume_ratio": volume_ratio,
+        "ema20_5m": float(a["ema20"]),
+        "ema50_5m": float(a["ema50"]),
+        "ema20_15m": float(b["ema20"]),
+        "ema50_15m": float(b["ema50"]),
+        "ema20_1h": float(c["ema20"]),
+        "ema50_1h": float(c["ema50"]),
+        "macd_5m": float(a["macd"]),
+        "macd_signal_5m": float(a["signal"]),
         "vwap": float(vwap_data["vwap"]),
         "vwap_distance_pct": float(vwap_data["distance_pct"]),
         "vwap_position": vwap_data["position"],
@@ -1646,6 +1792,7 @@ def analyze_market():
         result["long_confirmation"], result["short_confirmation"],
     )
     save_history(result)
+    save_diagnostics(result)
     return result
 
 
@@ -1998,6 +2145,33 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
             logger.exception("automatic_check_error")
 
 
+async def diagnostics_csv(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Send the diagnostic analysis log as a CSV attachment."""
+    try:
+        if (
+            not os.path.exists(DIAGNOSTICS_FILE)
+            or os.path.getsize(DIAGNOSTICS_FILE) == 0
+        ):
+            await update.message.reply_text(
+                "هنوز گزارش تشخیصی ثبت نشده است. ابتدا /analyze را اجرا کن."
+            )
+            return
+
+        await update.message.reply_document(
+            document=DIAGNOSTICS_FILE,
+            filename="analysis_diagnostics.csv",
+            caption=(
+                "📊 گزارش تشخیصی تحلیل‌های SOL\n"
+                "هر ردیف، یک اجرای تحلیل و وضعیت فیلترهای آن است."
+            ),
+        )
+    except Exception:
+        logger.exception("diagnostics_export_failed")
+        await update.message.reply_text(
+            "ارسال فایل گزارش تشخیصی ناموفق بود. Logs سرویس را بررسی کن."
+        )
+
+
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "راهنمای ربات تحلیل فیوچرز SOL\n\n"
@@ -2005,6 +2179,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "💰 قیمت لحظه‌ای: دریافت قیمت SOL از Toobit\n"
         "📜 پنج تحلیل آخر: نمایش تاریخچه تحلیل‌ها\n\n"
         "دستورهای متنی: /price ، /analyze ، /history ، /help\n"
+        "دریافت گزارش کامل فیلترها: /diagnostics_csv\n"
         "آزمایش‌ها: /toobit_vwap_test ، /openmarket_test ، "
         "/openmarket_oi_test ، /openmarket_cvd_test",
         reply_markup=MAIN_MENU,
@@ -2037,6 +2212,7 @@ def validate_handlers():
         "openmarket_oi_test": openmarket_oi_test,
         "openmarket_cvd_test": openmarket_cvd_test,
         "toobit_vwap_test": toobit_vwap_test,
+        "diagnostics_csv": diagnostics_csv,
     }
     missing = [
         name
@@ -2066,6 +2242,7 @@ def main():
     app.add_handler(CommandHandler("openmarket_oi_test", openmarket_oi_test))
     app.add_handler(CommandHandler("openmarket_cvd_test", openmarket_cvd_test))
     app.add_handler(CommandHandler("toobit_vwap_test", toobit_vwap_test))
+    app.add_handler(CommandHandler("diagnostics_csv", diagnostics_csv))
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router)
     )
