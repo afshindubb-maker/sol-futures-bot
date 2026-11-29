@@ -384,6 +384,7 @@ def get_market_price():
     return price
 
 
+
 def indicators(df):
     close = df["close"]
     high = df["high"]
@@ -400,7 +401,7 @@ def indicators(df):
         alpha=1/14, adjust=False
     ).mean()
 
-    # Handle RSI edge cases: no losses, no gains, or no movement.
+    # Handle RSI edge cases
     rs = gain / loss.replace(0, float("nan"))
     rsi = 100 - (100 / (1 + rs))
     rsi = rsi.mask((loss == 0) & (gain > 0), 100)
@@ -425,7 +426,51 @@ def indicators(df):
 
     df["atr"] = tr.rolling(14).mean()
 
+    # ADX and Directional Indicators (DMI)
+    up_move = high.diff()
+    down_move = -low.diff()
+
+    plus_dm = up_move.where(
+        (up_move > down_move) & (up_move > 0), 0.0
+    )
+    minus_dm = down_move.where(
+        (down_move > up_move) & (down_move > 0), 0.0
+    )
+
+    atr_smooth = tr.ewm(
+        alpha=1/14, adjust=False
+    ).mean()
+
+    plus_dm_smooth = plus_dm.ewm(
+        alpha=1/14, adjust=False
+    ).mean()
+
+    minus_dm_smooth = minus_dm.ewm(
+        alpha=1/14, adjust=False
+    ).mean()
+
+    safe_atr = atr_smooth.replace(0, float("nan"))
+
+    plus_di = 100 * plus_dm_smooth / safe_atr
+    minus_di = 100 * minus_dm_smooth / safe_atr
+
+    df["plus_di"] = plus_di.fillna(0)
+    df["minus_di"] = minus_di.fillna(0)
+
+    di_sum = plus_di + minus_di
+    dx = (
+        100 * (plus_di - minus_di).abs()
+        / di_sum.replace(0, float("nan"))
+    )
+
+    dx = dx.fillna(0)
+
+    df["adx"] = dx.ewm(
+        alpha=1/14, adjust=False
+    ).mean()
+
     return df
+
 
 
 def analyze_market():
