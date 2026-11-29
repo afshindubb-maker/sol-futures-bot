@@ -111,6 +111,8 @@ VALID_ALERT_STATUSES = {
     "WAIT_SHORT",
     "WAIT_VWAP_LONG",
     "WAIT_VWAP_SHORT",
+    "WAIT_CONFIRMATION_LONG",
+    "WAIT_CONFIRMATION_SHORT",
     "LONG",
     "SHORT",
     "NO TRADE",
@@ -1211,22 +1213,41 @@ def indicators(frame):
 # Main multi-timeframe analysis with daily VWAP confirmation
 # ---------------------------------------------------------------------------
 def analyze_market():
-    # Fetch independent market-data requests concurrently.
-    with ThreadPoolExecutor(max_workers=5) as executor:
+    """Combine Toobit technicals/VWAP with OpenMarket OI and CVD confirmation."""
+    with ThreadPoolExecutor(max_workers=7) as executor:
         candle_futures = {
             "5m": executor.submit(get_candles, "5m"),
             "15m": executor.submit(get_candles, "15m"),
             "1h": executor.submit(get_candles, "1h"),
         }
         price_future = executor.submit(get_market_price)
+        oi_future = executor.submit(get_openmarket_open_interest)
+        cvd_future = executor.submit(get_openmarket_cvd)
+
         price = price_future.result()
         vwap_future = executor.submit(get_toobit_daily_vwap, price)
-
         frames = {
             timeframe: indicators(future.result())
             for timeframe, future in candle_futures.items()
         }
         vwap_data = vwap_future.result()
+
+        # OpenMarket failures must not erase the Toobit technical analysis,
+        # but missing confirmation data must never permit an entry signal.
+        oi_data = None
+        cvd_data = None
+        oi_error = None
+        cvd_error = None
+        try:
+            oi_data = oi_future.result()
+        except Exception as error:
+            oi_error = type(error).__name__
+            logger.warning("openmarket_oi_unavailable error_type=%s", oi_error)
+        try:
+            cvd_data = cvd_future.result()
+        except Exception as error:
+            cvd_error = type(error).__name__
+            logger.warning("openmarket_cvd_unavailable error_type=%s", cvd_error)
 
     a = frames["5m"].iloc[-1]
     b = frames["15m"].iloc[-1]
@@ -1240,29 +1261,30 @@ def analyze_market():
                     f"مقدار {column} در تایم‌فریم {timeframe} نامعتبر است"
                 )
 
+    if (
+        pd.isna(a["rsi"]) or pd.isna(a["ema20"]) or pd.isna(a["ema50"])
+        or pd.isna(a["macd"]) or pd.isna(a["signal"])
+    ):
+        raise ValueError("یکی از اندیکاتورهای اصلی مقدار معتبر ندارد")
+
     long_score = 0
     short_score = 0
-
-    # EMA trend across 15m and 1h.
     for row in [b, c]:
         if row["ema20"] > row["ema50"]:
             long_score += 1
         elif row["ema20"] < row["ema50"]:
             short_score += 1
 
-    # EMA trend on 5m.
     if a["ema20"] > a["ema50"]:
         long_score += 1
     elif a["ema20"] < a["ema50"]:
         short_score += 1
 
-    # MACD on 5m.
     if a["macd"] > a["signal"]:
         long_score += 1
     elif a["macd"] < a["signal"]:
         short_score += 1
 
-    # RSI on 5m.
     if 50 < a["rsi"] < 70:
         long_score += 1
     elif 30 < a["rsi"] < 50:
@@ -1272,40 +1294,66 @@ def analyze_market():
     volume_ok = bool(
         pd.notna(average_volume) and a["volume"] > average_volume * 1.2
     )
-
     atr = float(a["atr"])
     if not math.isfinite(atr) or atr <= 0:
         raise ValueError("محاسبه ATR نامعتبر است")
-    if (
-        pd.isna(a["rsi"])
-        or pd.isna(a["ema20"])
-        or pd.isna(a["ema50"])
-        or pd.isna(a["macd"])
-        or pd.isna(a["signal"])
-    ):
-        raise ValueError("یکی از اندیکاتورهای اصلی مقدار معتبر ندارد")
 
-    # Always initialize direction before applying the conditions.
+    oi_available = oi_data is not None
+    cvd_available = cvd_data is not None
+    confirmation_available = oi_available and cvd_available
+
+    # Raw OI in SOL avoids mistaking a price-driven USD OI change for
+    # genuine position growth. OI alone is not directional; CVD supplies flow.
+    long_oi_ok = bool(
+        oi_available
+        and oi_data["change_oi_sol"] > 0
+        and oi_data["rising_intervals"] > oi_data["falling_intervals"]
+    )
+    # For either direction, rising OI suggests new positions are entering.
+    # Falling OI can reflect position closing/liquidation, so it is not used
+    # as confirmation for a fresh directional entry.
+    short_oi_ok = bool(
+        oi_available
+        and oi_data["change_oi_sol"] > 0
+        and oi_data["rising_intervals"] > oi_data["falling_intervals"]
+    )
+    long_cvd_ok = bool(
+        cvd_available
+        and cvd_data["net_delta_usd"] > 0
+        and cvd_data["positive_intervals"] > cvd_data["negative_intervals"]
+    )
+    short_cvd_ok = bool(
+        cvd_available
+        and cvd_data["net_delta_usd"] < 0
+        and cvd_data["negative_intervals"] > cvd_data["positive_intervals"]
+    )
+    long_confirmation = confirmation_available and long_oi_ok and long_cvd_ok
+    short_confirmation = confirmation_available and short_oi_ok and short_cvd_ok
+
     direction = "NO TRADE"
     bias = "NEUTRAL"
-
-    # LONG: score + volume + daily VWAP must all agree.
     if long_score >= 4 and long_score > short_score:
         bias = "LONG"
         if not volume_ok:
             direction = "WAIT_VOLUME"
         elif vwap_data["position"] != "ABOVE":
             direction = "WAIT_VWAP"
+        elif not confirmation_available:
+            direction = "DATA_UNAVAILABLE"
+        elif not long_confirmation:
+            direction = "WAIT_CONFIRMATION"
         else:
             direction = "LONG"
-
-    # SHORT: score + volume + daily VWAP must all agree.
     elif short_score >= 4 and short_score > long_score:
         bias = "SHORT"
         if not volume_ok:
             direction = "WAIT_VOLUME"
         elif vwap_data["position"] != "BELOW":
             direction = "WAIT_VWAP"
+        elif not confirmation_available:
+            direction = "DATA_UNAVAILABLE"
+        elif not short_confirmation:
+            direction = "WAIT_CONFIRMATION"
         else:
             direction = "SHORT"
 
@@ -1321,9 +1369,35 @@ def analyze_market():
         "vwap": float(vwap_data["vwap"]),
         "vwap_distance_pct": float(vwap_data["distance_pct"]),
         "vwap_position": vwap_data["position"],
+        "oi_available": oi_available,
+        "cvd_available": cvd_available,
+        "confirmation_available": confirmation_available,
+        "oi_error": oi_error,
+        "cvd_error": cvd_error,
+        "long_oi_ok": long_oi_ok,
+        "short_oi_ok": short_oi_ok,
+        "long_cvd_ok": long_cvd_ok,
+        "short_cvd_ok": short_cvd_ok,
+        "long_confirmation": bool(long_confirmation),
+        "short_confirmation": bool(short_confirmation),
     }
+    if oi_data:
+        result.update({
+            "oi_change_sol_pct": float(oi_data["change_oi_sol_pct"]),
+            "oi_change_usd_pct": float(oi_data["change_oi_usd_pct"]),
+            "oi_interval_bias": oi_data["interval_bias"],
+            "oi_rising_intervals": int(oi_data["rising_intervals"]),
+            "oi_falling_intervals": int(oi_data["falling_intervals"]),
+        })
+    if cvd_data:
+        result.update({
+            "cvd_net_delta_usd": float(cvd_data["net_delta_usd"]),
+            "cvd_net_delta_pct": float(cvd_data["net_delta_pct"]),
+            "cvd_direction": cvd_data["direction"],
+            "cvd_positive_intervals": int(cvd_data["positive_intervals"]),
+            "cvd_negative_intervals": int(cvd_data["negative_intervals"]),
+        })
 
-    # ADX / DI values are used below by the analysis log, so add them here.
     for timeframe, row in [("5m", a), ("15m", b), ("1h", c)]:
         result[f"adx_{timeframe}"] = float(row["adx"])
         result[f"plus_di_{timeframe}"] = float(row["plus_di"])
@@ -1341,30 +1415,18 @@ def analyze_market():
         result["tp3"] = price - 4.5 * atr
 
     logger.info(
-        "analysis_complete direction=%s bias=%s "
-        "long_score=%d short_score=%d volume_ok=%s "
-        "vwap_position=%s vwap_distance_pct=%.3f "
-        "adx_5m=%.2f plus_di_5m=%.2f minus_di_5m=%.2f "
-        "adx_15m=%.2f plus_di_15m=%.2f minus_di_15m=%.2f "
-        "adx_1h=%.2f plus_di_1h=%.2f minus_di_1h=%.2f",
-        result["direction"],
-        result["bias"],
-        result["long"],
-        result["short"],
-        result["volume"],
-        result["vwap_position"],
-        result["vwap_distance_pct"],
-        result["adx_5m"],
-        result["plus_di_5m"],
-        result["minus_di_5m"],
-        result["adx_15m"],
-        result["plus_di_15m"],
-        result["minus_di_15m"],
-        result["adx_1h"],
-        result["plus_di_1h"],
-        result["minus_di_1h"],
+        "analysis_complete direction=%s bias=%s long_score=%d short_score=%d "
+        "volume_ok=%s vwap_position=%s vwap_distance_pct=%.3f "
+        "oi_available=%s oi_change_sol_pct=%s oi_interval_bias=%s "
+        "cvd_available=%s cvd_delta_pct=%s cvd_direction=%s "
+        "long_confirmation=%s short_confirmation=%s",
+        direction, bias, long_score, short_score, volume_ok,
+        result["vwap_position"], result["vwap_distance_pct"],
+        oi_available, result.get("oi_change_sol_pct"),
+        result.get("oi_interval_bias"), cvd_available,
+        result.get("cvd_net_delta_pct"), result.get("cvd_direction"),
+        result["long_confirmation"], result["short_confirmation"],
     )
-
     save_history(result)
     return result
 
@@ -1417,6 +1479,11 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"فاصله از VWAP: {data['vwap_distance_pct']:+.3f}%\n"
             f"موقعیت قیمت: {position_text}\n"
             "━━━━━━━━━━━━━━\n"
+            "📈 تأیید OpenMarket (بازه یک‌ساعته)\n"
+            + (f"تغییر OI خام: {data['oi_change_sol_pct']:+.3f}% | روند بازه‌ها: {data['oi_interval_bias']}\n" if data["oi_available"] else "OI: داده در دسترس نیست\n")
+            + (f"CVD خالص: {data['cvd_net_delta_pct']:+.3f}% | جهت: {data['cvd_direction']}\n" if data["cvd_available"] else "CVD: داده در دسترس نیست\n")
+            + f"تأیید لانگ: {'بله' if data['long_confirmation'] else 'خیر'} | تأیید شورت: {'بله' if data['short_confirmation'] else 'خیر'}\n"
+            + "━━━━━━━━━━━━━━\n"
         )
 
         if data["direction"] == "WAIT_VOLUME":
@@ -1430,6 +1497,18 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"👀 تمایل بازار: {data['bias']}\n"
                 "⏳ هنوز VWAP روزانه جهت معامله را تأیید نکرده است.\n"
                 "فعلاً سیگنال ورود صادر نشده."
+            )
+        elif data["direction"] == "WAIT_CONFIRMATION":
+            message += (
+                f"👀 تمایل بازار: {data['bias']}\n"
+                "⏳ تأیید هم‌زمان OI و CVD هنوز کامل نیست.\n"
+                "فعلاً سیگنال ورود صادر نشده."
+            )
+        elif data["direction"] == "DATA_UNAVAILABLE":
+            message += (
+                f"👀 تمایل بازار: {data['bias']}\n"
+                "⚠️ داده OI یا CVD از OpenMarket کامل دریافت نشد.\n"
+                "برای ایمنی، سیگنال ورود صادر نمی‌شود."
             )
         elif data["direction"] == "NO TRADE":
             message += (
@@ -1487,6 +1566,10 @@ async def history(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 status = f"انتظار حجم ({bias})"
             elif direction == "WAIT_VWAP":
                 status = f"انتظار تأیید VWAP ({bias})"
+            elif direction == "WAIT_CONFIRMATION":
+                status = f"انتظار تأیید OI/CVD ({bias})"
+            elif direction == "DATA_UNAVAILABLE":
+                status = f"داده OI/CVD ناقص ({bias})"
             else:
                 status = "عدم ورود"
 
@@ -1524,6 +1607,8 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                 status = "WAIT_" + data["bias"]
             elif data["direction"] == "WAIT_VWAP":
                 status = "WAIT_VWAP_" + data["bias"]
+            elif data["direction"] == "WAIT_CONFIRMATION":
+                status = "WAIT_CONFIRMATION_" + data["bias"]
             elif data["direction"] in ("LONG", "SHORT"):
                 status = data["direction"]
             else:
@@ -1565,6 +1650,14 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                         "⏳ قیمت هنوز پایین‌تر از VWAP روزانه تثبیت نشده است.\n"
                         "فعلاً سیگنال ورود صادر نشده."
                     )
+                elif status in ("WAIT_CONFIRMATION_LONG", "WAIT_CONFIRMATION_SHORT"):
+                    side = "لانگ" if status.endswith("LONG") else "شورت"
+                    message = (
+                        "👀 هشدار پایش خودکار SOL\n"
+                        f"تمایل بازار: {side}\n"
+                        "⏳ تأیید هم‌زمان OI و CVD هنوز کامل نیست.\n"
+                        "فعلاً ورود نکن."
+                    )
                 else:
                     message = (
                         f"🚨 سیگنال آزمایشی {status}\n"
@@ -1593,7 +1686,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "راهنمای ربات تحلیل فیوچرز SOL\n\n"
-        "📊 تحلیل بازار SOL: بررسی چندتایم‌فریمی بازار همراه VWAP روزانه\n"
+        "📊 تحلیل بازار SOL: چندتایم‌فریمی، VWAP، OI و CVD\n"
         "💰 قیمت لحظه‌ای: دریافت قیمت SOL از Toobit\n"
         "📜 پنج تحلیل آخر: نمایش تاریخچه تحلیل‌ها\n\n"
         "دستورهای متنی: /price ، /analyze ، /history ، /help\n"
