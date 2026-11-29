@@ -75,7 +75,7 @@ for _handler in logging.getLogger().handlers:
     )
 
 logger = logging.getLogger("sol_futures_bot")
-BOT_BUILD = "stage4-diagnostic-summary"
+BOT_BUILD = "stage5-market-context"
 
 TOOBIT_BASE = "https://api.toobit.com"
 TOOBIT_SYMBOL = "SOL-SWAP-USDT"
@@ -1510,6 +1510,80 @@ def determine_entry_state(
     )
 
 
+def classify_market_context(
+    row_15m,
+    row_1h,
+    long_dmi_ok,
+    short_dmi_ok,
+    long_cvd_ok,
+    short_cvd_ok,
+    vwap_position,
+):
+    """Describe directional pressure separately from entry eligibility.
+
+    This is informational only: it never changes the entry decision, score,
+    alert status, stop loss, or take-profit calculation.
+    """
+    higher_tf_bullish = bool(
+        row_15m["ema20"] > row_15m["ema50"]
+        and row_1h["ema20"] > row_1h["ema50"]
+    )
+    higher_tf_bearish = bool(
+        row_15m["ema20"] < row_15m["ema50"]
+        and row_1h["ema20"] < row_1h["ema50"]
+    )
+    short_pressure = bool(short_dmi_ok and short_cvd_ok)
+    long_pressure = bool(long_dmi_ok and long_cvd_ok)
+
+    if short_pressure and higher_tf_bullish:
+        code = "SHORT_PRESSURE_VS_BULLISH_HIGHER_TF"
+        label = (
+            "تعارض تایم‌فریمی: فشار فروش کوتاه‌مدت، "
+            "اما EMAهای ۱۵m و ۱h هنوز صعودی‌اند."
+        )
+        detail = (
+            "DMI در ۵m و ۱۵m و جریان CVD فشار فروش را نشان می‌دهند؛ "
+            "بااین‌حال روند EMA در تایم‌فریم‌های بالاتر هنوز نزولی نشده است."
+        )
+    elif long_pressure and higher_tf_bearish:
+        code = "LONG_PRESSURE_VS_BEARISH_HIGHER_TF"
+        label = (
+            "تعارض تایم‌فریمی: فشار خرید کوتاه‌مدت، "
+            "اما EMAهای ۱۵m و ۱h هنوز نزولی‌اند."
+        )
+        detail = (
+            "DMI در ۵m و ۱۵m و جریان CVD فشار خرید را نشان می‌دهند؛ "
+            "بااین‌حال روند EMA در تایم‌فریم‌های بالاتر هنوز صعودی نشده است."
+        )
+    elif short_pressure:
+        code = "SHORT_PRESSURE_ALIGNED"
+        label = "فشار فروش در DMI و CVD هم‌جهت است."
+        detail = "هر دو تایم‌فریم DMI و جریان معاملات CVD فشار فروش را تأیید می‌کنند."
+    elif long_pressure:
+        code = "LONG_PRESSURE_ALIGNED"
+        label = "فشار خرید در DMI و CVD هم‌جهت است."
+        detail = "هر دو تایم‌فریم DMI و جریان معاملات CVD فشار خرید را تأیید می‌کنند."
+    elif higher_tf_bullish:
+        code = "HIGHER_TF_BULLISH_ONLY"
+        label = "EMAهای ۱۵m و ۱h صعودی‌اند؛ تأیید فشار خرید کامل نیست."
+        detail = "جهت تایم‌فریم‌های بالاتر به‌تنهایی برای صدور سیگنال ورود کافی نیست."
+    elif higher_tf_bearish:
+        code = "HIGHER_TF_BEARISH_ONLY"
+        label = "EMAهای ۱۵m و ۱h نزولی‌اند؛ تأیید فشار فروش کامل نیست."
+        detail = "جهت تایم‌فریم‌های بالاتر به‌تنهایی برای صدور سیگنال ورود کافی نیست."
+    else:
+        code = "MIXED_OR_UNCONFIRMED"
+        label = "جهت غالب و هم‌سو در تایم‌فریم‌ها تأیید نشده است."
+        detail = "نشانه‌ها ترکیبی‌اند یا تأیید هم‌زمان DMI و CVD وجود ندارد."
+
+    if vwap_position == "BELOW":
+        detail += " قیمت نیز پایین‌تر از VWAP روزانه است."
+    elif vwap_position == "ABOVE":
+        detail += " قیمت نیز بالاتر از VWAP روزانه است."
+
+    return code, label, detail
+
+
 # ---------------------------------------------------------------------------
 # Main multi-timeframe analysis with daily VWAP confirmation
 # ---------------------------------------------------------------------------
@@ -1681,10 +1755,27 @@ def analyze_market():
         short_confirmation=short_confirmation,
     )
 
+    (
+        market_context_code,
+        market_context_label,
+        market_context_detail,
+    ) = classify_market_context(
+        row_15m=b,
+        row_1h=c,
+        long_dmi_ok=long_dmi_ok,
+        short_dmi_ok=short_dmi_ok,
+        long_cvd_ok=long_cvd_ok,
+        short_cvd_ok=short_cvd_ok,
+        vwap_position=vwap_data["position"],
+    )
+
     result = {
         "price": price,
         "direction": direction,
         "bias": bias,
+        "market_context_code": market_context_code,
+        "market_context_label": market_context_label,
+        "market_context_detail": market_context_detail,
         "long": long_score,
         "short": short_score,
         "score_breakdown": score_breakdown,
@@ -1766,8 +1857,9 @@ def analyze_market():
         result["tp3"] = price - 4.5 * atr
 
     logger.info(
-        "analysis_complete direction=%s bias=%s long_score=%d short_score=%d "
-        "volume_ok=%s vwap_position=%s vwap_distance_pct=%.3f "
+        "analysis_complete direction=%s bias=%s market_context=%s "
+        "long_score=%d short_score=%d volume_ok=%s "
+        "vwap_position=%s vwap_distance_pct=%.3f "
         "oi_available=%s oi_change_sol_pct=%s oi_interval_bias=%s "
         "cvd_available=%s cvd_delta_pct=%s cvd_direction=%s "
         "oi_cache_hit=%s cvd_cache_hit=%s "
@@ -1778,7 +1870,7 @@ def analyze_market():
         "long_dmi_5m_ok=%s long_dmi_15m_ok=%s "
         "short_dmi_5m_ok=%s short_dmi_15m_ok=%s "
         "long_confirmation=%s short_confirmation=%s",
-        direction, bias, long_score, short_score, volume_ok,
+        direction, bias, market_context_code, long_score, short_score, volume_ok,
         result["vwap_position"], result["vwap_distance_pct"],
         oi_available, result.get("oi_change_sol_pct"),
         result.get("oi_interval_bias"), cvd_available,
@@ -1874,6 +1966,13 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             + f"تأیید CVD لانگ: {'بله' if data['long_cvd_ok'] else 'خیر'} | شورت: {'بله' if data['short_cvd_ok'] else 'خیر'}\n"
             + f"تأیید نهایی OI+CVD لانگ: {'بله' if data['long_confirmation'] else 'خیر'} | شورت: {'بله' if data['short_confirmation'] else 'خیر'}\n"
             + "━━━━━━━━━━━━━━\n"
+        )
+
+        message += (
+            "🧭 زمینه بازار (صرفاً اطلاعاتی، نه سیگنال ورود)\n"
+            f"{data['market_context_label']}\n"
+            f"{data['market_context_detail']}\n"
+            "━━━━━━━━━━━━━━\n"
         )
 
         if data["direction"] == "WAIT_VOLUME":
