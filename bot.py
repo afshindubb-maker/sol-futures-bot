@@ -11,7 +11,7 @@ import re
 import math
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 
 import requests
 import pandas as pd
@@ -75,7 +75,7 @@ for _handler in logging.getLogger().handlers:
     )
 
 logger = logging.getLogger("sol_futures_bot")
-BOT_BUILD = "stage5-market-context"
+BOT_BUILD = "stage7-shadow-testing"
 
 TOOBIT_BASE = "https://api.toobit.com"
 TOOBIT_SYMBOL = "SOL-SWAP-USDT"
@@ -93,6 +93,7 @@ MIN_ADX_15M_FOR_ENTRY = 18.0
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HISTORY_FILE = os.path.join(BASE_DIR, "signals.csv")
 DIAGNOSTICS_FILE = os.path.join(BASE_DIR, "analysis_diagnostics.csv")
+SHADOW_FILE = os.path.join(BASE_DIR, "shadow_testing.csv")
 STATE_FILE = os.path.join(BASE_DIR, "bot_state.json")
 
 # Keep the existing CSV schema compatible with previously saved history files.
@@ -128,10 +129,32 @@ DIAGNOSTICS_FIELDS = [
     "sl", "tp1", "tp2", "tp3",
 ]
 
+
+# Research-only shadow observations. One candidate per direction and closed
+# 5-minute candle; later prices are sampled from fully closed 5-minute candles.
+SHADOW_FIELDS = [
+    "sample_id", "recorded_at_utc", "candle_close_time_utc",
+    "symbol", "direction", "candidate_trigger", "entry_reference",
+    "entry_price", "actual_direction", "actual_bias", "entry_gate_blocker",
+    "long_score", "short_score", "volume_ok", "volume_ratio",
+    "vwap_position", "adx_5m", "adx_15m",
+    "long_dmi_ok", "short_dmi_ok",
+    "oi_available", "oi_change_sol_pct", "oi_interval_bias",
+    "long_oi_ok", "short_oi_ok",
+    "cvd_available", "cvd_net_delta_pct", "cvd_direction",
+    "long_cvd_ok", "short_cvd_ok",
+    "confirmation_available", "long_confirmation", "short_confirmation",
+    "exit_15m_price", "exit_15m_time_utc", "return_15m_pct", "outcome_15m",
+    "exit_30m_price", "exit_30m_time_utc", "return_30m_pct", "outcome_30m",
+    "exit_60m_price", "exit_60m_time_utc", "return_60m_pct", "outcome_60m",
+]
+SHADOW_HORIZONS_MINUTES = (15, 30, 60)
+
 CHAT_IDS = set()
 LAST_ALERT_STATUS = {}
 HISTORY_LOCK = threading.Lock()
 DIAGNOSTICS_LOCK = threading.Lock()
+SHADOW_LOCK = threading.Lock()
 STATE_LOCK = threading.RLock()
 
 # OpenMarket data is anchored to completed 5-minute buckets. A successful
@@ -1585,6 +1608,259 @@ def classify_market_context(
 
 
 # ---------------------------------------------------------------------------
+# Research-only shadow testing (never submits or manages real orders)
+# ---------------------------------------------------------------------------
+def _shadow_utc_iso(timestamp_seconds):
+    return datetime.fromtimestamp(
+        float(timestamp_seconds), tz=timezone.utc
+    ).isoformat(timespec="seconds")
+
+
+def _shadow_candidate_blocker(data, direction):
+    """Explain why a pressure-aligned shadow candidate was not a real signal."""
+    if direction == "LONG":
+        score = int(data.get("long", 0) or 0)
+        other_score = int(data.get("short", 0) or 0)
+        vwap_ok = data.get("vwap_position") == "ABOVE"
+        dmi_ok = bool(data.get("long_dmi_ok"))
+        confirmation_ok = bool(data.get("long_confirmation"))
+    else:
+        score = int(data.get("short", 0) or 0)
+        other_score = int(data.get("long", 0) or 0)
+        vwap_ok = data.get("vwap_position") == "BELOW"
+        dmi_ok = bool(data.get("short_dmi_ok"))
+        confirmation_ok = bool(data.get("short_confirmation"))
+
+    if score < 4 or score <= other_score:
+        return "امتیاز ناکافی"
+    if not bool(data.get("volume")):
+        return "حجم تأیید نشده"
+    if not vwap_ok:
+        return "VWAP هم‌جهت نیست"
+    if not bool(data.get("trend_strength_5m_ok")) or not bool(
+        data.get("trend_strength_15m_ok")
+    ):
+        return "قدرت ADX کافی نیست"
+    if not dmi_ok:
+        return "جهت DMI همسو نیست"
+    if not bool(data.get("confirmation_available")):
+        return "داده OI/CVD کامل نیست"
+    if not confirmation_ok:
+        return "تأیید نهایی OI+CVD ناقص است"
+    return "به سیگنال رسمی رسیده؛ shadow ثبت نشد"
+
+
+def _shadow_read_rows_locked():
+    if not os.path.exists(SHADOW_FILE) or os.path.getsize(SHADOW_FILE) == 0:
+        return []
+    with open(SHADOW_FILE, "r", newline="", encoding="utf-8-sig") as csv_file:
+        return list(csv.DictReader(csv_file))
+
+
+def _shadow_write_rows_locked(rows):
+    """Atomically replace shadow CSV so partial writes cannot corrupt history."""
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            newline="",
+            encoding="utf-8-sig",
+            prefix=".shadow_testing_",
+            suffix=".tmp",
+            dir=BASE_DIR,
+            delete=False,
+        ) as temp_file:
+            temp_path = temp_file.name
+            writer = csv.DictWriter(
+                temp_file, fieldnames=SHADOW_FIELDS, extrasaction="ignore"
+            )
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+        os.replace(temp_path, SHADOW_FILE)
+    except Exception:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+        raise
+
+
+def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
+    candle_close_seconds = (
+        int(candle_open_ms) + INTERVAL_MS["5m"]
+    ) / 1000.0
+    sample_id = f"{TOOBIT_SYMBOL}:{direction}:{int(candle_open_ms)}"
+    oi_pct = data.get("oi_change_sol_pct", "")
+    cvd_pct = data.get("cvd_net_delta_pct", "")
+    return {
+        "sample_id": sample_id,
+        "recorded_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "candle_close_time_utc": _shadow_utc_iso(candle_close_seconds),
+        "symbol": TOOBIT_SYMBOL,
+        "direction": direction,
+        "candidate_trigger": "DMI_5M_15M_AND_CVD_ALIGNMENT",
+        "entry_reference": "CLOSED_5M_CANDLE_CLOSE",
+        "entry_price": f"{float(entry_price):.10f}",
+        "actual_direction": data.get("direction", ""),
+        "actual_bias": data.get("bias", ""),
+        "entry_gate_blocker": _shadow_candidate_blocker(data, direction),
+        "long_score": data.get("long", ""),
+        "short_score": data.get("short", ""),
+        "volume_ok": data.get("volume", ""),
+        "volume_ratio": data.get("volume_ratio", ""),
+        "vwap_position": data.get("vwap_position", ""),
+        "adx_5m": data.get("adx_5m", ""),
+        "adx_15m": data.get("adx_15m", ""),
+        "long_dmi_ok": data.get("long_dmi_ok", ""),
+        "short_dmi_ok": data.get("short_dmi_ok", ""),
+        "oi_available": data.get("oi_available", ""),
+        "oi_change_sol_pct": oi_pct,
+        "oi_interval_bias": data.get("oi_interval_bias", ""),
+        "long_oi_ok": data.get("long_oi_ok", ""),
+        "short_oi_ok": data.get("short_oi_ok", ""),
+        "cvd_available": data.get("cvd_available", ""),
+        "cvd_net_delta_pct": cvd_pct,
+        "cvd_direction": data.get("cvd_direction", ""),
+        "long_cvd_ok": data.get("long_cvd_ok", ""),
+        "short_cvd_ok": data.get("short_cvd_ok", ""),
+        "confirmation_available": data.get("confirmation_available", ""),
+        "long_confirmation": data.get("long_confirmation", ""),
+        "short_confirmation": data.get("short_confirmation", ""),
+        "exit_15m_price": "", "exit_15m_time_utc": "",
+        "return_15m_pct": "", "outcome_15m": "",
+        "exit_30m_price": "", "exit_30m_time_utc": "",
+        "return_30m_pct": "", "outcome_30m": "",
+        "exit_60m_price": "", "exit_60m_time_utc": "",
+        "return_60m_pct": "", "outcome_60m": "",
+    }
+
+
+def update_shadow_testing(data, five_minute_frame):
+    """Create rejected pressure candidates and measure 15/30/60m candle-close returns.
+
+    Candidate trigger is deliberately independent of score, volume, VWAP and OI:
+    both 5m+15m DMI and CVD must agree. Those remaining gates are stored as
+    metadata so their value can be evaluated later. This function never changes
+    the production direction or creates an exchange order.
+    """
+    if five_minute_frame is None or five_minute_frame.empty:
+        return {"created": 0, "updated": 0}
+
+    latest = five_minute_frame.iloc[-1]
+    try:
+        candle_open_ms = int(float(latest["time"]))
+        entry_price = float(latest["close"])
+    except (TypeError, ValueError, KeyError):
+        logger.warning("shadow_testing_skipped invalid_latest_candle")
+        return {"created": 0, "updated": 0}
+    if not math.isfinite(entry_price) or entry_price <= 0:
+        logger.warning("shadow_testing_skipped invalid_entry_price")
+        return {"created": 0, "updated": 0}
+
+    candidates = []
+    # Only rejected shadow candidates are tracked. A real LONG/SHORT signal is
+    # not duplicated in this research-only ledger.
+    if bool(data.get("long_dmi_ok")) and bool(data.get("long_cvd_ok")):
+        if data.get("direction") != "LONG":
+            candidates.append(_shadow_make_candidate(
+                data, "LONG", candle_open_ms, entry_price
+            ))
+    if bool(data.get("short_dmi_ok")) and bool(data.get("short_cvd_ok")):
+        if data.get("direction") != "SHORT":
+            candidates.append(_shadow_make_candidate(
+                data, "SHORT", candle_open_ms, entry_price
+            ))
+
+    # End timestamps for the closed 5m candles; first close at/after each target
+    # is used, avoiding any use of an unfinished candle's high/low/close.
+    candle_end_ms = pd.to_numeric(
+        five_minute_frame["time"], errors="coerce"
+    ) + INTERVAL_MS["5m"]
+    valid_ends = candle_end_ms.notna()
+    candle_end_ms = candle_end_ms[valid_ends].astype("int64")
+    closed_candles = five_minute_frame.loc[valid_ends].copy()
+    closed_candles["_end_ms"] = candle_end_ms
+    closed_candles = closed_candles.sort_values("_end_ms")
+
+    created = 0
+    updated = 0
+    with SHADOW_LOCK:
+        rows = _shadow_read_rows_locked()
+        known_ids = {row.get("sample_id") for row in rows}
+        for candidate in candidates:
+            if candidate["sample_id"] not in known_ids:
+                rows.append(candidate)
+                known_ids.add(candidate["sample_id"])
+                created += 1
+
+        for row in rows:
+            try:
+                direction = row.get("direction")
+                entry = float(row.get("entry_price", ""))
+                start_dt = datetime.fromisoformat(
+                    row["candle_close_time_utc"].replace("Z", "+00:00")
+                )
+                start_ms = int(start_dt.timestamp() * 1000)
+            except (TypeError, ValueError, KeyError, OverflowError):
+                continue
+            if direction not in ("LONG", "SHORT") or not math.isfinite(entry) or entry <= 0:
+                continue
+
+            row_changed = False
+            for horizon in SHADOW_HORIZONS_MINUTES:
+                suffix = f"{horizon}m"
+                outcome_key = f"outcome_{suffix}"
+                if row.get(outcome_key):
+                    continue
+                target_ms = start_ms + horizon * 60 * 1000
+                eligible = closed_candles[closed_candles["_end_ms"] >= target_ms]
+                if eligible.empty:
+                    continue
+                exit_row = eligible.iloc[0]
+                try:
+                    exit_price = float(exit_row["close"])
+                    exit_ms = int(exit_row["_end_ms"])
+                except (TypeError, ValueError, KeyError):
+                    continue
+                if not math.isfinite(exit_price) or exit_price <= 0:
+                    continue
+                # If data was unavailable for too long, don't mislabel a much
+                # later price as the requested horizon. Wait for a valid window.
+                if exit_ms - target_ms > 15 * 60 * 1000:
+                    continue
+                raw_move_pct = (exit_price / entry - 1.0) * 100.0
+                directional_return = (
+                    raw_move_pct if direction == "LONG" else -raw_move_pct
+                )
+                outcome = (
+                    "POSITIVE" if directional_return > 0
+                    else "NEGATIVE" if directional_return < 0
+                    else "FLAT"
+                )
+                row[f"exit_{suffix}_price"] = f"{exit_price:.10f}"
+                row[f"exit_{suffix}_time_utc"] = _shadow_utc_iso(exit_ms / 1000.0)
+                row[f"return_{suffix}_pct"] = f"{directional_return:+.6f}"
+                row[outcome_key] = outcome
+                row_changed = True
+            if row_changed:
+                updated += 1
+
+        if created or updated:
+            _shadow_write_rows_locked(rows)
+
+    if created or updated:
+        logger.info(
+            "shadow_testing_updated created=%d updated=%d total=%d",
+            created, updated, len(rows),
+        )
+    return {"created": created, "updated": updated}
+
+
+# ---------------------------------------------------------------------------
 # Main multi-timeframe analysis with daily VWAP confirmation
 # ---------------------------------------------------------------------------
 def analyze_market():
@@ -1884,6 +2160,10 @@ def analyze_market():
         result["short_dmi_5m_ok"], result["short_dmi_15m_ok"],
         result["long_confirmation"], result["short_confirmation"],
     )
+    shadow_stats = update_shadow_testing(result, frames["5m"])
+    result["shadow_candidates_created"] = shadow_stats["created"]
+    result["shadow_samples_updated"] = shadow_stats["updated"]
+
     save_history(result)
     save_diagnostics(result)
     return result
@@ -2588,6 +2868,98 @@ async def diagnostics_summary(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
 
 
+def build_shadow_summary(path=SHADOW_FILE):
+    """Summarize research-only shadow observations and their measured returns."""
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return (
+            "هنوز نمونه Shadow ثبت نشده است.\n"
+            "پس از Deploy نسخه Stage 7، تحلیل عادی /analyze یا پایش خودکار را اجرا کن."
+        )
+    with open(path, "r", newline="", encoding="utf-8-sig") as csv_file:
+        rows = list(csv.DictReader(csv_file))
+    if not rows:
+        return "فایل Shadow خالی است."
+
+    long_count = sum(row.get("direction") == "LONG" for row in rows)
+    short_count = sum(row.get("direction") == "SHORT" for row in rows)
+    blocker_counts = Counter(row.get("entry_gate_blocker") or "نامشخص" for row in rows)
+    lines = [
+        "🧪 گزارش Shadow Testing فیوچرز SOL",
+        "━━━━━━━━━━━━━━",
+        f"نامزدهای فرضی ثبت‌شده: {len(rows)}",
+        f"لانگ: {long_count} | شورت: {short_count}",
+        "مبنای ثبت: هم‌جهتی DMI در ۵m و ۱۵m به‌همراه CVD.",
+        "این نامزدها سیگنال ورود نیستند و سفارش واقعی ندارند.",
+        "━━━━━━━━━━━━━━",
+        "🔎 علت رد شدن در موتور اصلی:",
+    ]
+    for label, count in blocker_counts.most_common(5):
+        lines.append(f"• {label}: {count}")
+
+    lines.extend(["━━━━━━━━━━━━━━", "📈 نتیجه حرکت قیمت (بازده جهت‌دار خام):"])
+    for horizon in SHADOW_HORIZONS_MINUTES:
+        suffix = f"{horizon}m"
+        measured = [
+            row for row in rows
+            if row.get(f"outcome_{suffix}") in ("POSITIVE", "NEGATIVE", "FLAT")
+        ]
+        pending = sum(not row.get(f"outcome_{suffix}") for row in rows)
+        positive = sum(row.get(f"outcome_{suffix}") == "POSITIVE" for row in measured)
+        negative = sum(row.get(f"outcome_{suffix}") == "NEGATIVE" for row in measured)
+        flat = sum(row.get(f"outcome_{suffix}") == "FLAT" for row in measured)
+        returns = []
+        for row in measured:
+            try:
+                value = float(row.get(f"return_{suffix}_pct", ""))
+                if math.isfinite(value):
+                    returns.append(value)
+            except (TypeError, ValueError):
+                pass
+        average = sum(returns) / len(returns) if returns else None
+        average_text = f"{average:+.3f}%" if average is not None else "هنوز موجود نیست"
+        lines.append(
+            f"• {horizon} دقیقه: مثبت {positive} | منفی {negative} | "
+            f"خنثی {flat} | در انتظار {pending} | میانگین {average_text}"
+        )
+
+    lines.extend([
+        "━━━━━━━━━━━━━━",
+        "⚠️ بازده‌ها بر اساس قیمت بسته‌شدن کندل‌های ۵ دقیقه‌ای هستند؛ "
+        "کارمزد، لغزش قیمت و تأخیر اجرا در آن‌ها لحاظ نشده است.",
+        "این گزارش فقط برای ارزیابی است و هیچ آستانه یا شرط ورود را تغییر نمی‌دهد.",
+    ])
+    return "\n".join(lines)
+
+
+async def shadow_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        message = await asyncio.to_thread(build_shadow_summary)
+        await update.message.reply_text(message)
+    except Exception:
+        logger.exception("shadow_summary_failed")
+        await update.message.reply_text("ساخت گزارش Shadow ناموفق بود؛ Logs سرویس را بررسی کن.")
+
+
+async def shadow_csv(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        if not os.path.exists(SHADOW_FILE) or os.path.getsize(SHADOW_FILE) == 0:
+            await update.message.reply_text(
+                "هنوز نمونه Shadow ثبت نشده است. ابتدا یک تحلیل /analyze اجرا کن."
+            )
+            return
+        await update.message.reply_document(
+            document=SHADOW_FILE,
+            filename="shadow_testing.csv",
+            caption=(
+                "🧪 گزارش Shadow Testing؛ نتایج فرضی ۱۵، ۳۰ و ۶۰ دقیقه‌ای.\n"
+                "بدون اجرای سفارش واقعی."
+            ),
+        )
+    except Exception:
+        logger.exception("shadow_csv_export_failed")
+        await update.message.reply_text("ارسال فایل Shadow ناموفق بود؛ Logs سرویس را بررسی کن.")
+
+
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "راهنمای ربات تحلیل فیوچرز SOL\n\n"
@@ -2597,6 +2969,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "دستورهای متنی: /price ، /analyze ، /history ، /help\n"
         "خلاصه گزارش فیلترها: /diagnostics_summary\n"
         "دریافت فایل کامل گزارش: /diagnostics_csv\n"
+        "خلاصه آزمون فرضی: /shadow_summary\n"
+        "دریافت فایل آزمون فرضی: /shadow_csv\n"
         "آزمایش‌ها: /toobit_vwap_test ، /openmarket_test ، "
         "/openmarket_oi_test ، /openmarket_cvd_test",
         reply_markup=MAIN_MENU,
@@ -2631,6 +3005,8 @@ def validate_handlers():
         "toobit_vwap_test": toobit_vwap_test,
         "diagnostics_csv": diagnostics_csv,
         "diagnostics_summary": diagnostics_summary,
+        "shadow_summary": shadow_summary,
+        "shadow_csv": shadow_csv,
     }
     missing = [
         name
@@ -2662,6 +3038,8 @@ def main():
     app.add_handler(CommandHandler("toobit_vwap_test", toobit_vwap_test))
     app.add_handler(CommandHandler("diagnostics_csv", diagnostics_csv))
     app.add_handler(CommandHandler("diagnostics_summary", diagnostics_summary))
+    app.add_handler(CommandHandler("shadow_summary", shadow_summary))
+    app.add_handler(CommandHandler("shadow_csv", shadow_csv))
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router)
     )
