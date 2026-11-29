@@ -428,8 +428,7 @@ def check_openmarket_connection():
         if isinstance(item, dict)
     ]
         if not sol_markets:
-        raise ValueError("SOL Perpetual در Binance Futures پیدا نشد")
-
+            raise ValueError("SOL Perpetual در Binance Futures پیدا نشد")
     # Check API usage without consuming data-query weight.
     usage_response = requests.get(
         "https://api.openmarket.xyz/v1/usage",
