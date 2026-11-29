@@ -407,6 +407,10 @@ def check_openmarket_connection():
     )
     markets_response.raise_for_status()
 
+    
+   
+
+    
     markets_data = markets_response.json()
 
     if not isinstance(markets_data, dict):
@@ -417,7 +421,7 @@ def check_openmarket_connection():
     if not isinstance(symbols, list):
         raise ValueError("فهرست بازارهای OpenMarket نامعتبر است")
 
-   sol_markets = [
+    sol_markets = [
         {
             "exchange": item.get("exchange"),
             "rawSymbol": item.get("rawSymbol"),
@@ -430,7 +434,10 @@ def check_openmarket_connection():
 
     if not sol_markets:
         raise ValueError("SOL Perpetual در Binance Futures پیدا نشد")
+
     # Check API usage without consuming data-query weight.
+
+
 
     usage_response = requests.get(
         "https://api.openmarket.xyz/v1/usage",
