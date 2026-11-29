@@ -417,18 +417,7 @@ def check_openmarket_connection():
     if not isinstance(symbols, list):
         raise ValueError("فهرست بازارهای OpenMarket نامعتبر است")
 
-    sol_markets = [
-        {
-            "exchange": item.get("exchange"),
-            "rawSymbol": item.get("rawSymbol"),
-            "normalizedSymbol": item.get("normalizedSymbol"),
-            "category": item.get("category"),
-        }
-        for item in symbols
-        if isinstance(item, dict)
-    ]
-           
-    sol_markets = [
+   sol_markets = [
         {
             "exchange": item.get("exchange"),
             "rawSymbol": item.get("rawSymbol"),
@@ -441,8 +430,8 @@ def check_openmarket_connection():
 
     if not sol_markets:
         raise ValueError("SOL Perpetual در Binance Futures پیدا نشد")
-
     # Check API usage without consuming data-query weight.
+
     usage_response = requests.get(
         "https://api.openmarket.xyz/v1/usage",
         headers=headers,
@@ -533,6 +522,123 @@ async def openmarket_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 
+
+def get_openmarket_open_interest():
+    api_key = os.getenv("OPENMARKET_API_KEY")
+
+    if not api_key:
+        raise RuntimeError("OPENMARKET_API_KEY تنظیم نشده است")
+
+    now_seconds = int(time.time())
+
+    response = requests.get(
+        "https://api.openmarket.xyz/v1/points",
+        params={
+            "type": "OPEN_INTEREST_AGG",
+            "exchange": "BINANCE_FUTURES",
+            "rawSymbol": "SOLUSDT",
+            "interval": "FIVE_MINUTES",
+            "from": now_seconds - 3600,
+            "period": 3600,
+        },
+        headers={"X-OpenMarket-Key": api_key},
+        timeout=15,
+    )
+
+    response.raise_for_status()
+    payload = response.json()
+
+    if not isinstance(payload, dict):
+        raise ValueError("ساختار پاسخ OpenMarket نامعتبر است")
+
+    series = payload.get("series", [])
+
+    for item in series:
+        market = item.get("id", {})
+
+        if (
+            market.get("exchange") == "BINANCE_FUTURES"
+            and market.get("rawSymbol") == "SOLUSDT"
+        ):
+            points = item.get("points", [])
+
+            valid_points = []
+            for entry in points:
+                point = entry.get("Point", {})
+                value = point.get("close")
+
+                if value is not None:
+                    valid_points.append((point, float(value)))
+
+            if not valid_points:
+                raise ValueError("داده معتبر Open Interest پیدا نشد")
+
+            latest_point, latest_value = valid_points[-1]
+
+            timestamp = latest_point.get("timestamp", {})
+            timestamp_seconds = (
+                timestamp.get("s")
+                if isinstance(timestamp, dict)
+                else None
+            )
+
+            return {
+                "symbol": "SOLUSDT",
+                "exchange": "BINANCE_FUTURES",
+                "interval": "FIVE_MINUTES",
+                "open_interest": latest_value,
+                "timestamp": timestamp_seconds,
+                "points_received": len(valid_points),
+            }
+
+    raise ValueError("سری Open Interest برای SOLUSDT پیدا نشد")
+
+async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "در حال دریافت Open Interest از OpenMarket ..."
+    )
+
+    try:
+        data = await asyncio.to_thread(
+            get_openmarket_open_interest
+        )
+
+        message = (
+            "✅ دریافت Open Interest موفق بود\n"
+            "━━━━━━━━━━━━━━\n"
+            f"صرافی: {data['exchange']}\n"
+            f"نماد: {data['symbol']}\n"
+            f"تایم‌فریم: {data['interval']}\n"
+            f"آخرین مقدار OI: {data['open_interest']:,.4f}\n"
+            f"تعداد نقاط دریافتی: {data['points_received']}\n"
+            f"زمان داده (Unix): {data['timestamp']}\n"
+            "━━━━━━━━━━━━━━\n"
+            "این داده فقط برای آزمایش است."
+        )
+
+        await update.message.reply_text(message)
+
+        logger.info(
+            "openmarket_oi_test_success symbol=%s points=%d",
+            data["symbol"],
+            data["points_received"],
+        )
+
+    except requests.HTTPError as error:
+        status = (
+            error.response.status_code
+            if error.response is not None else 0
+        )
+        logger.warning("openmarket_oi_http_error status=%d", status)
+        await update.message.reply_text(
+            f"❌ خطای دریافت Open Interest. HTTP {status}"
+        )
+
+    except Exception as error:
+        logger.exception("openmarket_oi_test_failed")
+        await update.message.reply_text(
+            f"❌ دریافت OI ناموفق بود: {type(error).__name__}"
+        )
 
 def indicators(df):
     close = df["close"]
@@ -1002,6 +1108,7 @@ def main():
     app.add_handler(CommandHandler("history", history))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("openmarket_test", openmarket_test))
+    app.add_handler(CommandHandler("openmarket_oi_test", openmarket_oi_test))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
 
     app.job_queue.run_repeating(
