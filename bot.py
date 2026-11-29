@@ -83,9 +83,10 @@ OPENMARKET_SYMBOL = "SOLUSDT"
 OPENMARKET_INTERVAL = "FIVE_MINUTES"
 OPENMARKET_INTERVAL_SECONDS = 300
 
-# Avoid entries when the 5m trend is too weak. This is a strategy filter,
-# not a guarantee of trend quality.
+# ADX thresholds are separate so they can be tuned independently later.
+# Entry requires sufficient trend strength on BOTH the 5m and 15m charts.
 MIN_ADX_5M_FOR_ENTRY = 18.0
+MIN_ADX_15M_FOR_ENTRY = 18.0
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HISTORY_FILE = os.path.join(BASE_DIR, "signals.csv")
@@ -1300,7 +1301,7 @@ def indicators(frame):
 
 
 # ---------------------------------------------------------------------------
-# Entry gating: trend strength and DMI direction
+# Entry gating: 5m + 15m trend strength and DMI direction
 # ---------------------------------------------------------------------------
 def determine_entry_state(
     long_score,
@@ -1310,14 +1311,24 @@ def determine_entry_state(
     adx_5m,
     plus_di_5m,
     minus_di_5m,
+    adx_15m,
+    plus_di_15m,
+    minus_di_15m,
     confirmation_available,
     long_confirmation,
     short_confirmation,
 ):
-    """Return a conservative entry state using existing and DMI filters."""
-    trend_strength_ok = float(adx_5m) >= MIN_ADX_5M_FOR_ENTRY
-    long_dmi_ok = float(plus_di_5m) > float(minus_di_5m)
-    short_dmi_ok = float(minus_di_5m) > float(plus_di_5m)
+    """Require ADX strength and DMI direction to agree on 5m and 15m."""
+    trend_strength_5m_ok = float(adx_5m) >= MIN_ADX_5M_FOR_ENTRY
+    trend_strength_15m_ok = float(adx_15m) >= MIN_ADX_15M_FOR_ENTRY
+    trend_strength_ok = trend_strength_5m_ok and trend_strength_15m_ok
+
+    long_dmi_5m_ok = float(plus_di_5m) > float(minus_di_5m)
+    long_dmi_15m_ok = float(plus_di_15m) > float(minus_di_15m)
+    short_dmi_5m_ok = float(minus_di_5m) > float(plus_di_5m)
+    short_dmi_15m_ok = float(minus_di_15m) > float(plus_di_15m)
+    long_dmi_ok = long_dmi_5m_ok and long_dmi_15m_ok
+    short_dmi_ok = short_dmi_5m_ok and short_dmi_15m_ok
 
     if long_score >= 4 and long_score > short_score:
         bias = "LONG"
@@ -1355,7 +1366,19 @@ def determine_entry_state(
         direction = "NO TRADE"
         bias = "NEUTRAL"
 
-    return direction, bias, trend_strength_ok, long_dmi_ok, short_dmi_ok
+    return (
+        direction,
+        bias,
+        trend_strength_ok,
+        trend_strength_5m_ok,
+        trend_strength_15m_ok,
+        long_dmi_ok,
+        short_dmi_ok,
+        long_dmi_5m_ok,
+        long_dmi_15m_ok,
+        short_dmi_5m_ok,
+        short_dmi_15m_ok,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1483,8 +1506,14 @@ def analyze_market():
         direction,
         bias,
         trend_strength_ok,
+        trend_strength_5m_ok,
+        trend_strength_15m_ok,
         long_dmi_ok,
         short_dmi_ok,
+        long_dmi_5m_ok,
+        long_dmi_15m_ok,
+        short_dmi_5m_ok,
+        short_dmi_15m_ok,
     ) = determine_entry_state(
         long_score=long_score,
         short_score=short_score,
@@ -1493,6 +1522,9 @@ def analyze_market():
         adx_5m=a["adx"],
         plus_di_5m=a["plus_di"],
         minus_di_5m=a["minus_di"],
+        adx_15m=b["adx"],
+        plus_di_15m=b["plus_di"],
+        minus_di_15m=b["minus_di"],
         confirmation_available=confirmation_available,
         long_confirmation=long_confirmation,
         short_confirmation=short_confirmation,
@@ -1526,9 +1558,16 @@ def analyze_market():
         "long_confirmation": bool(long_confirmation),
         "short_confirmation": bool(short_confirmation),
         "trend_strength_ok": bool(trend_strength_ok),
+        "trend_strength_5m_ok": bool(trend_strength_5m_ok),
+        "trend_strength_15m_ok": bool(trend_strength_15m_ok),
         "long_dmi_ok": bool(long_dmi_ok),
         "short_dmi_ok": bool(short_dmi_ok),
+        "long_dmi_5m_ok": bool(long_dmi_5m_ok),
+        "long_dmi_15m_ok": bool(long_dmi_15m_ok),
+        "short_dmi_5m_ok": bool(short_dmi_5m_ok),
+        "short_dmi_15m_ok": bool(short_dmi_15m_ok),
         "min_adx_5m": MIN_ADX_5M_FOR_ENTRY,
+        "min_adx_15m": MIN_ADX_15M_FOR_ENTRY,
     }
     if oi_data:
         result.update({
@@ -1569,8 +1608,12 @@ def analyze_market():
         "oi_available=%s oi_change_sol_pct=%s oi_interval_bias=%s "
         "cvd_available=%s cvd_delta_pct=%s cvd_direction=%s "
         "oi_cache_hit=%s cvd_cache_hit=%s "
-        "adx_5m=%.2f trend_strength_ok=%s plus_di_5m=%.2f "
-        "minus_di_5m=%.2f long_dmi_ok=%s short_dmi_ok=%s "
+        "adx_5m=%.2f adx_15m=%.2f trend_strength_ok=%s "
+        "trend_strength_5m_ok=%s trend_strength_15m_ok=%s "
+        "plus_di_5m=%.2f minus_di_5m=%.2f "
+        "plus_di_15m=%.2f minus_di_15m=%.2f "
+        "long_dmi_5m_ok=%s long_dmi_15m_ok=%s "
+        "short_dmi_5m_ok=%s short_dmi_15m_ok=%s "
         "long_confirmation=%s short_confirmation=%s",
         direction, bias, long_score, short_score, volume_ok,
         result["vwap_position"], result["vwap_distance_pct"],
@@ -1578,9 +1621,12 @@ def analyze_market():
         result.get("oi_interval_bias"), cvd_available,
         result.get("cvd_net_delta_pct"), result.get("cvd_direction"),
         result["oi_cache_hit"], result["cvd_cache_hit"],
-        float(a["adx"]), result["trend_strength_ok"],
+        float(a["adx"]), float(b["adx"]), result["trend_strength_ok"],
+        result["trend_strength_5m_ok"], result["trend_strength_15m_ok"],
         float(a["plus_di"]), float(a["minus_di"]),
-        result["long_dmi_ok"], result["short_dmi_ok"],
+        float(b["plus_di"]), float(b["minus_di"]),
+        result["long_dmi_5m_ok"], result["long_dmi_15m_ok"],
+        result["short_dmi_5m_ok"], result["short_dmi_15m_ok"],
         result["long_confirmation"], result["short_confirmation"],
     )
     save_history(result)
@@ -1622,6 +1668,17 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "AT": "روی VWAP",
         }.get(data["vwap_position"], "نامشخص")
 
+        dmi_5m_text = (
+            "لانگ" if data["plus_di_5m"] > data["minus_di_5m"]
+            else "شورت" if data["minus_di_5m"] > data["plus_di_5m"]
+            else "خنثی"
+        )
+        dmi_15m_text = (
+            "لانگ" if data["plus_di_15m"] > data["minus_di_15m"]
+            else "شورت" if data["minus_di_15m"] > data["plus_di_15m"]
+            else "خنثی"
+        )
+
         message = (
             "📊 تحلیل فیوچرز SOL\n"
             "━━━━━━━━━━━━━━\n"
@@ -1631,10 +1688,14 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"امتیاز لانگ: {data['long']}/5\n"
             f"امتیاز شورت: {data['short']}/5\n"
             f"تأیید حجم: {'بله' if data['volume'] else 'خیر'}\n"
-            f"ADX (5m): {data['adx_5m']:.2f} | حداقل ورود: {MIN_ADX_5M_FOR_ENTRY:.0f}\n"
-            f"DMI (5m): +DI {data['plus_di_5m']:.2f} | -DI {data['minus_di_5m']:.2f}\n"
-            f"قدرت روند: {'مناسب' if data['trend_strength_ok'] else 'ضعیف'}\n"
-            f"جهت DMI: {'لانگ' if data['long_dmi_ok'] else ('شورت' if data['short_dmi_ok'] else 'نامشخص')}\n"
+            "━━━━━━━━━━━━━━\n"
+            "📐 قدرت روند و جهت DMI\n"
+            f"ADX (5m): {data['adx_5m']:.2f} | حداقل: {MIN_ADX_5M_FOR_ENTRY:.0f}\n"
+            f"DMI (5m): +DI {data['plus_di_5m']:.2f} | -DI {data['minus_di_5m']:.2f} | جهت: {dmi_5m_text}\n"
+            f"ADX (15m): {data['adx_15m']:.2f} | حداقل: {MIN_ADX_15M_FOR_ENTRY:.0f}\n"
+            f"DMI (15m): +DI {data['plus_di_15m']:.2f} | -DI {data['minus_di_15m']:.2f} | جهت: {dmi_15m_text}\n"
+            f"قدرت روند 5m: {'مناسب' if data['trend_strength_5m_ok'] else 'ضعیف'} | 15m: {'مناسب' if data['trend_strength_15m_ok'] else 'ضعیف'}\n"
+            f"تأیید DMI لانگ: {'بله' if data['long_dmi_ok'] else 'خیر'} | شورت: {'بله' if data['short_dmi_ok'] else 'خیر'}\n"
             f"VWAP روزانه: {data['vwap']:.4f} USDT\n"
             f"فاصله از VWAP: {data['vwap_distance_pct']:+.3f}%\n"
             f"موقعیت قیمت: {position_text}\n"
@@ -1661,13 +1722,14 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif data["direction"] == "WAIT_ADX":
             message += (
                 f"👀 تمایل بازار: {data['bias']}\n"
-                f"⏳ قدرت روند 5 دقیقه‌ای کمتر از حداقل {MIN_ADX_5M_FOR_ENTRY:.0f} است.\n"
+                "⏳ قدرت روند باید در هر دو تایم‌فریم 5m و 15m به حداقل تعیین‌شده برسد.\n"
+                f"حداقل ADX: پنج‌دقیقه {MIN_ADX_5M_FOR_ENTRY:.0f} و پانزده‌دقیقه {MIN_ADX_15M_FOR_ENTRY:.0f}.\n"
                 "فعلاً سیگنال ورود صادر نمی‌شود."
             )
         elif data["direction"] == "WAIT_DMI":
             message += (
                 f"👀 تمایل بازار: {data['bias']}\n"
-                "⏳ جهت DMI در تایم‌فریم 5 دقیقه‌ای با جهت معامله همسو نیست.\n"
+                "⏳ جهت DMI باید در هر دو تایم‌فریم 5m و 15m با جهت معامله همسو باشد.\n"
                 "فعلاً سیگنال ورود صادر نمی‌شود."
             )
         elif data["direction"] == "WAIT_CONFIRMATION":
@@ -1741,9 +1803,9 @@ async def history(update: Update, context: ContextTypes.DEFAULT_TYPE):
             elif direction == "WAIT_CONFIRMATION":
                 status = f"انتظار تأیید OI/CVD ({bias})"
             elif direction == "WAIT_ADX":
-                status = f"انتظار قدرت روند ADX ({bias})"
+                status = f"انتظار قدرت روند ADX در 5m و 15m ({bias})"
             elif direction == "WAIT_DMI":
-                status = f"انتظار جهت DMI ({bias})"
+                status = f"انتظار هم‌جهتی DMI در 5m و 15m ({bias})"
             elif direction == "DATA_UNAVAILABLE":
                 status = f"داده OI/CVD ناقص ({bias})"
             else:
@@ -1843,7 +1905,8 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     message = (
                         "👀 هشدار پایش خودکار SOL\n"
                         f"تمایل بازار: {side}\n"
-                        f"⏳ قدرت روند 5 دقیقه‌ای کمتر از ADX {MIN_ADX_5M_FOR_ENTRY:.0f} است.\n"
+                        "⏳ قدرت روند باید در هر دو تایم‌فریم 5m و 15m کافی باشد.\n"
+                        f"حداقل ADX: 5m={MIN_ADX_5M_FOR_ENTRY:.0f} و 15m={MIN_ADX_15M_FOR_ENTRY:.0f}.\n"
                         "فعلاً ورود نکن."
                     )
                 elif status in ("WAIT_DMI_LONG", "WAIT_DMI_SHORT"):
@@ -1851,7 +1914,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     message = (
                         "👀 هشدار پایش خودکار SOL\n"
                         f"تمایل بازار: {side}\n"
-                        "⏳ جهت DMI در تایم‌فریم 5 دقیقه‌ای همسو نیست.\n"
+                        "⏳ جهت DMI در هر دو تایم‌فریم 5m و 15m باید همسو باشد.\n"
                         "فعلاً ورود نکن."
                     )
                 else:
@@ -1860,6 +1923,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                         f"قیمت مرجع: {data['price']:.4f}\n"
                         f"VWAP روزانه: {data['vwap']:.4f}\n"
                         f"فاصله از VWAP: {data['vwap_distance_pct']:+.3f}%\n"
+                        f"ADX 5m: {data['adx_5m']:.2f} | ADX 15m: {data['adx_15m']:.2f}\n"
                         f"حد ضرر: {data['sl']:.4f}\n"
                         f"هدف اول: {data['tp1']:.4f}\n"
                         f"هدف دوم: {data['tp2']:.4f}\n"
