@@ -739,26 +739,173 @@ def get_openmarket_open_interest():
 
 
 
-async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
+def get_openmarket_cvd():
+    api_key = os.getenv("OPENMARKET_API_KEY")
+
+    if not api_key:
+        raise RuntimeError("OPENMARKET_API_KEY تنظیم نشده است")
+
+    end_seconds = (int(time.time()) // 300) * 300
+    from_seconds = end_seconds - 3600
+
+    response = requests.get(
+        "https://api.openmarket.xyz/v1/points",
+        params={
+            "type": "TRADE_AGG",
+            "exchange": "BINANCE_FUTURES",
+            "rawSymbol": "SOLUSDT",
+            "interval": "FIVE_MINUTES",
+            "from": from_seconds,
+            "period": 3600,
+            "transform.normalize.quote": "USD",
+        },
+        headers={"X-OpenMarket-Key": api_key},
+        timeout=15,
+    )
+
+    response.raise_for_status()
+    payload = response.json()
+
+    if not isinstance(payload, dict):
+        raise ValueError("ساختار پاسخ CVD نامعتبر است")
+
+    series = payload.get("series", [])
+
+    if not isinstance(series, list):
+        raise ValueError("فهرست سری‌های CVD نامعتبر است")
+
+    volumes = {
+        "BUY": {},
+        "SELL": {},
+    }
+
+    for item in series:
+        if not isinstance(item, dict):
+            continue
+
+        market = item.get("id", {})
+
+        if not isinstance(market, dict):
+            continue
+
+        if (
+            market.get("exchange") != "BINANCE_FUTURES"
+            or market.get("rawSymbol") != "SOLUSDT"
+        ):
+            continue
+
+        side = market.get("side")
+
+        if side not in ("BUY", "SELL"):
+            continue
+
+        points = item.get("points", [])
+
+        for entry in points:
+            if not isinstance(entry, dict):
+                continue
+
+            point = entry.get("Point", {})
+
+            if not isinstance(point, dict):
+                continue
+
+            timestamp = point.get("timestamp", {})
+
+            if isinstance(timestamp, dict):
+                timestamp = timestamp.get("s")
+
+            try:
+                timestamp = int(timestamp)
+                volume = float(point["volume"])
+            except (TypeError, ValueError, KeyError):
+                continue
+
+            if not (
+                from_seconds <= timestamp
+                and timestamp + 300 <= end_seconds
+                and 0 <= volume < float("inf")
+            ):
+                continue
+
+            volumes[side][timestamp] = volume
+
+    expected_times = list(
+        range(from_seconds, end_seconds, 300)
+    )
+
+    buy_times = set(volumes["BUY"])
+    sell_times = set(volumes["SELL"])
+    expected_set = set(expected_times)
+
+    if buy_times != expected_set or sell_times != expected_set:
+        raise ValueError(
+            "داده خرید و فروش کامل نیست؛ "
+            f"BUY: {len(buy_times)}/12، "
+            f"SELL: {len(sell_times)}/12"
+        )
+
+    buy_total = sum(
+        volumes["BUY"][t] for t in expected_times
+    )
+    sell_total = sum(
+        volumes["SELL"][t] for t in expected_times
+    )
+
+    deltas = [
+        volumes["BUY"][t] - volumes["SELL"][t]
+        for t in expected_times
+    ]
+
+    net_delta = sum(deltas)
+    total_volume = buy_total + sell_total
+
+    if total_volume <= 0:
+        raise ValueError("حجم معاملات برای محاسبه CVD کافی نیست")
+
+    positive = sum(value > 0 for value in deltas)
+    negative = sum(value < 0 for value in deltas)
+    unchanged = sum(value == 0 for value in deltas)
+
+    if net_delta > 0:
+        direction = "BUY_DOMINANT"
+    elif net_delta < 0:
+        direction = "SELL_DOMINANT"
+    else:
+        direction = "BALANCED"
+
+    return {
+        "symbol": "SOLUSDT",
+        "exchange": "BINANCE_FUTURES",
+        "interval": "FIVE_MINUTES",
+        "buy_volume_usd": buy_total,
+        "sell_volume_usd": sell_total,
+        "net_delta_usd": net_delta,
+        "net_delta_pct": net_delta / total_volume * 100,
+        "last_5m_delta_usd": deltas[-1],
+        "positive_intervals": positive,
+        "negative_intervals": negative,
+        "unchanged_intervals": unchanged,
+        "points_received": len(expected_times),
+        "direction": direction,
+        "start_timestamp": from_seconds,
+        "end_timestamp": end_seconds,
+    }
+
+
+async def openmarket_cvd_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "در حال دریافت Open Interest دلاری و خام از OpenMarket ..."
+        "در حال دریافت CVD یک‌ساعته از OpenMarket ..."
     )
 
     try:
-        data = await asyncio.to_thread(
-            get_openmarket_open_interest
-        )
+        data = await asyncio.to_thread(get_openmarket_cvd)
 
         direction_labels = {
-            "INCREASED": "افزایش",
-            "DECREASED": "کاهش",
-            "UNCHANGED": "بدون تغییر",
-        }
-
-        bias_labels = {
-            "MORE_RISING": "غلبه بازه‌های افزایشی",
-            "MORE_FALLING": "غلبه بازه‌های کاهشی",
-            "MIXED": "ترکیبی",
+            "BUY_DOMINANT": "غلبه خریداران",
+            "SELL_DOMINANT": "غلبه فروشندگان",
+            "BALANCED": "تعادل خرید و فروش",
         }
 
         start_time = time.strftime(
@@ -772,30 +919,27 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
 
         message = (
-            "✅ تحلیل Open Interest موفق بود\n"
+            "✅ تحلیل جریان سفارش SOL\n"
             "━━━━━━━━━━━━━━\n"
             f"صرافی: {data['exchange']}\n"
             f"نماد: {data['symbol']}\n"
             "بازه: یک ساعت / کندل ۵ دقیقه\n"
             "━━━━━━━━━━━━━━\n"
-            "💵 Open Interest دلاری\n"
-            f"ابتدا: ${data['start_oi_usd']:,.2f}\n"
-            f"پایان: ${data['end_oi_usd']:,.2f}\n"
-            f"تغییر: ${data['change_oi_usd']:+,.2f}\n"
-            f"درصد تغییر: {data['change_oi_usd_pct']:+.3f}%\n"
+            "🟢 حجم خرید تهاجمی:\n"
+            f"${data['buy_volume_usd']:,.2f}\n"
+            "🔴 حجم فروش تهاجمی:\n"
+            f"${data['sell_volume_usd']:,.2f}\n"
             "━━━━━━━━━━━━━━\n"
-            "📊 Open Interest خام\n"
-            f"ابتدا: {data['start_oi_sol']:,.4f} SOL\n"
-            f"پایان: {data['end_oi_sol']:,.4f} SOL\n"
-            f"تغییر: {data['change_oi_sol']:+,.4f} SOL\n"
-            f"درصد تغییر: {data['change_oi_sol_pct']:+.3f}%\n"
+            f"خالص دلتا: ${data['net_delta_usd']:+,.2f}\n"
+            f"درصد دلتا: {data['net_delta_pct']:+.3f}%\n"
+            f"دلتا آخرین ۵ دقیقه: "
+            f"${data['last_5m_delta_usd']:+,.2f}\n"
             "━━━━━━━━━━━━━━\n"
-            f"جهت تغییر: {direction_labels[data['change_direction']]}\n"
-            f"وضعیت بازه‌ها: {bias_labels[data['interval_bias']]}\n"
-            f"بازه‌های افزایشی: {data['rising_intervals']}\n"
-            f"بازه‌های کاهشی: {data['falling_intervals']}\n"
-            f"بازه‌های بدون تغییر: {data['unchanged_intervals']}\n"
-            f"نقاط مشترک: {data['points_received']}\n"
+            f"جهت غالب: {direction_labels[data['direction']]}\n"
+            f"بازه‌های مثبت: {data['positive_intervals']}\n"
+            f"بازه‌های منفی: {data['negative_intervals']}\n"
+            f"بازه‌های خنثی: {data['unchanged_intervals']}\n"
+            f"تعداد نقاط: {data['points_received']}\n"
             "━━━━━━━━━━━━━━\n"
             f"شروع: {start_time}\n"
             f"پایان: {end_time}\n"
@@ -805,10 +949,11 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text(message)
 
         logger.info(
-            "openmarket_oi_test_success points=%d "
-            "oi_change_pct=%.4f",
+            "openmarket_cvd_test_success "
+            "direction=%s delta_pct=%.4f points=%d",
+            data["direction"],
+            data["net_delta_pct"],
             data["points_received"],
-            data["change_oi_sol_pct"],
         )
 
     except requests.HTTPError as error:
@@ -816,14 +961,14 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
             error.response.status_code
             if error.response is not None else 0
         )
-        logger.warning("openmarket_oi_http_error status=%d", status)
+        logger.warning("openmarket_cvd_http_error status=%d", status)
         await update.message.reply_text(
-            f"خطای دریافت Open Interest. HTTP {status}"
+            f"خطای دریافت CVD. HTTP {status}"
         )
 
     except requests.RequestException as error:
         logger.warning(
-            "openmarket_oi_network_error type=%s",
+            "openmarket_cvd_network_error type=%s",
             type(error).__name__,
         )
         await update.message.reply_text(
@@ -831,11 +976,10 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
 
     except Exception as error:
-        logger.exception("openmarket_oi_test_failed")
+        logger.exception("openmarket_cvd_test_failed")
         await update.message.reply_text(
-            f"آزمایش Open Interest ناموفق بود: {type(error).__name__}"
+            f"آزمایش CVD ناموفق بود: {type(error).__name__}"
         )
-
 
 def indicators(df):
     close = df["close"]
@@ -1306,6 +1450,7 @@ def main():
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("openmarket_test", openmarket_test))
     app.add_handler(CommandHandler("openmarket_oi_test", openmarket_oi_test))
+    app.add_handler(CommandHandler("openmarket_cvd_test", openmarket_cvd_test))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
 
     app.job_queue.run_repeating(
