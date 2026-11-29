@@ -74,6 +74,7 @@ for _handler in logging.getLogger().handlers:
     )
 
 logger = logging.getLogger("sol_futures_bot")
+BOT_BUILD = "stage2-entry-diagnostics"
 
 TOOBIT_BASE = "https://api.toobit.com"
 TOOBIT_SYMBOL = "SOL-SWAP-USDT"
@@ -1441,26 +1442,40 @@ def analyze_market():
 
     long_score = 0
     short_score = 0
-    for row in [b, c]:
+    score_breakdown = []
+
+    # EMA alignment contributes three points: 5m, 15m and 1h.
+    for timeframe, row in [("15m", b), ("1h", c), ("5m", a)]:
         if row["ema20"] > row["ema50"]:
             long_score += 1
+            score_breakdown.append(f"EMA {timeframe}: لانگ")
         elif row["ema20"] < row["ema50"]:
             short_score += 1
-
-    if a["ema20"] > a["ema50"]:
-        long_score += 1
-    elif a["ema20"] < a["ema50"]:
-        short_score += 1
+            score_breakdown.append(f"EMA {timeframe}: شورت")
+        else:
+            score_breakdown.append(f"EMA {timeframe}: خنثی")
 
     if a["macd"] > a["signal"]:
         long_score += 1
+        score_breakdown.append("MACD: لانگ")
     elif a["macd"] < a["signal"]:
         short_score += 1
+        score_breakdown.append("MACD: شورت")
+    else:
+        score_breakdown.append("MACD: خنثی")
 
     if 50 < a["rsi"] < 70:
         long_score += 1
+        score_breakdown.append("RSI: لانگ")
     elif 30 < a["rsi"] < 50:
         short_score += 1
+        score_breakdown.append("RSI: شورت")
+    elif a["rsi"] <= 30:
+        score_breakdown.append("RSI: اشباع فروش؛ بدون امتیاز جهت‌دار")
+    elif a["rsi"] >= 70:
+        score_breakdown.append("RSI: اشباع خرید؛ بدون امتیاز جهت‌دار")
+    else:
+        score_breakdown.append("RSI: خنثی")
 
     average_volume = frames["5m"]["volume"].iloc[-21:-1].mean()
     volume_ok = bool(
@@ -1536,6 +1551,7 @@ def analyze_market():
         "bias": bias,
         "long": long_score,
         "short": short_score,
+        "score_breakdown": score_breakdown,
         "rsi": float(a["rsi"]),
         "atr": atr,
         "volume": volume_ok,
@@ -1687,7 +1703,10 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"RSI: {data['rsi']:.2f}\n"
             f"امتیاز لانگ: {data['long']}/5\n"
             f"امتیاز شورت: {data['short']}/5\n"
-            f"تأیید حجم: {'بله' if data['volume'] else 'خیر'}\n"
+            "🧮 اجزای امتیاز:\n"
+            + "\n".join(f"• {item}" for item in data["score_breakdown"])
+            + "\n"
+            + f"تأیید حجم: {'بله' if data['volume'] else 'خیر'}\n"
             "━━━━━━━━━━━━━━\n"
             "📐 قدرت روند و جهت DMI\n"
             f"ADX (5m): {data['adx_5m']:.2f} | حداقل: {MIN_ADX_5M_FOR_ENTRY:.0f}\n"
@@ -1703,7 +1722,9 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "📈 تأیید OpenMarket (بازه یک‌ساعته)\n"
             + (f"تغییر OI خام: {data['oi_change_sol_pct']:+.3f}% | روند بازه‌ها: {data['oi_interval_bias']}\n" if data["oi_available"] else "OI: داده در دسترس نیست\n")
             + (f"CVD خالص: {data['cvd_net_delta_pct']:+.3f}% | جهت: {data['cvd_direction']}\n" if data["cvd_available"] else "CVD: داده در دسترس نیست\n")
-            + f"تأیید لانگ: {'بله' if data['long_confirmation'] else 'خیر'} | تأیید شورت: {'بله' if data['short_confirmation'] else 'خیر'}\n"
+            + f"تأیید OI لانگ: {'بله' if data['long_oi_ok'] else 'خیر'} | شورت: {'بله' if data['short_oi_ok'] else 'خیر'}\n"
+            + f"تأیید CVD لانگ: {'بله' if data['long_cvd_ok'] else 'خیر'} | شورت: {'بله' if data['short_cvd_ok'] else 'خیر'}\n"
+            + f"تأیید نهایی OI+CVD لانگ: {'بله' if data['long_confirmation'] else 'خیر'} | شورت: {'بله' if data['short_confirmation'] else 'خیر'}\n"
             + "━━━━━━━━━━━━━━\n"
         )
 
@@ -1745,10 +1766,44 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "برای ایمنی، سیگنال ورود صادر نمی‌شود."
             )
         elif data["direction"] == "NO TRADE":
+            message += "⏸ وضعیت: عدم ورود\n"
+            if max(data["long"], data["short"]) < 4:
+                message += "علت اصلی: هیچ‌کدام از امتیازهای ورود به حداقل ۴ از ۵ نرسیده‌اند.\n"
+            elif data["long"] == data["short"]:
+                message += "علت اصلی: امتیاز لانگ و شورت برابر است و برتری مشخصی وجود ندارد.\n"
+            else:
+                message += "علت اصلی: شرایط امتیازدهی برای انتخاب یک جهت غالب کافی نیست.\n"
             message += (
-                "⏸ وضعیت: عدم ورود\n"
-                "شرایط کافی برای سیگنال معتبر وجود ندارد."
+                f"امتیاز فعلی: لانگ {data['long']}/5 | شورت {data['short']}/5\n"
             )
+            message += "وضعیت تکمیلی فیلترها (اطلاعاتی):\n"
+            message += (
+                f"• حجم: {'تأیید' if data['volume'] else 'تأیید نشده'}\n"
+            )
+            message += (
+                f"• قدرت روند: {'هر دو تایم‌فریم مناسب' if data['trend_strength_ok'] else 'حداقل یکی از تایم‌فریم‌ها زیر حد است'}\n"
+            )
+            message += (
+                f"• DMI لانگ: {'همسو' if data['long_dmi_ok'] else 'ناهمسو'} | "
+                f"DMI شورت: {'همسو' if data['short_dmi_ok'] else 'ناهمسو'}\n"
+            )
+            if data["short_cvd_ok"] and not data["short_oi_ok"]:
+                if not data["oi_available"]:
+                    message += "• جریان سفارش: CVD فشار فروش را نشان می‌دهد، اما داده OI در دسترس نیست.\n"
+                elif data.get("oi_change_sol_pct", 0.0) < 0:
+                    message += "• جریان سفارش: CVD فشار فروش را نشان می‌دهد، اما OI خام در بازه بررسی کاهش یافته است؛ رشد موقعیت‌های باز تأیید نشده.\n"
+                else:
+                    message += "• جریان سفارش: CVD فشار فروش را نشان می‌دهد، اما افزایش OI در بیشتر بازه‌ها تأیید نشده است.\n"
+            elif data["long_cvd_ok"] and not data["long_oi_ok"]:
+                if not data["oi_available"]:
+                    message += "• جریان سفارش: CVD فشار خرید را نشان می‌دهد، اما داده OI در دسترس نیست.\n"
+                elif data.get("oi_change_sol_pct", 0.0) < 0:
+                    message += "• جریان سفارش: CVD فشار خرید را نشان می‌دهد، اما OI خام در بازه بررسی کاهش یافته است؛ رشد موقعیت‌های باز تأیید نشده.\n"
+                else:
+                    message += "• جریان سفارش: CVD فشار خرید را نشان می‌دهد، اما افزایش OI در بیشتر بازه‌ها تأیید نشده است.\n"
+            elif not data["confirmation_available"]:
+                message += "• داده کامل OI و CVD در دسترس نیست.\n"
+            message += "فعلاً سیگنال ورود صادر نمی‌شود؛ آستانه‌های ورود تغییر نکرده‌اند."
         else:
             message += (
                 f"🚦 سیگنال آزمایشی: {data['direction']}\n"
