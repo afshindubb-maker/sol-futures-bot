@@ -416,6 +416,179 @@ def _openmarket_headers():
     return {"X-OpenMarket-Key": api_key}
 
 
+def get_toobit_daily_vwap():
+    interval_ms = 5 * 60 * 1000
+    now_ms = int(time.time() * 1000)
+
+    # Daily session anchored at 00:00 UTC.
+    session_start_ms = (now_ms // 86400000) * 86400000
+
+    # End at the latest fully closed 5-minute boundary.
+    end_exclusive_ms = (now_ms // interval_ms) * interval_ms
+
+    expected_times = list(
+        range(session_start_ms, end_exclusive_ms, interval_ms)
+    )
+
+    if not expected_times:
+        raise ValueError("داده کافی برای محاسبه VWAP وجود ندارد")
+
+    candles = request_json(
+        BASE + "/quote/v1/klines",
+        params={
+            "symbol": SYMBOL,
+            "interval": "5m",
+            "startTime": session_start_ms,
+            "endTime": end_exclusive_ms,
+            "limit": 300,
+        },
+        timeout=15,
+        max_attempts=3,
+    )
+
+    if not isinstance(candles, list):
+        raise ValueError("ساختار کندل‌های Toobit نامعتبر است")
+
+    records = {}
+
+    for candle in candles:
+        if not isinstance(candle, (list, tuple)) or len(candle) < 11:
+            continue
+
+        try:
+            timestamp = int(candle[0])
+            base_volume = float(candle[5])
+            quote_volume = float(candle[7])
+        except (TypeError, ValueError):
+            continue
+
+        if not (
+            session_start_ms <= timestamp
+            and timestamp + interval_ms <= end_exclusive_ms
+            and 0 <= base_volume < float("inf")
+            and 0 <= quote_volume < float("inf")
+        ):
+            continue
+
+        records[timestamp] = {
+            "base_volume": base_volume,
+            "quote_volume": quote_volume,
+        }
+
+    if sorted(records) != expected_times:
+        raise ValueError(
+            "داده VWAP کامل نیست؛ "
+            f"{len(records)} از {len(expected_times)} کندل دریافت شد"
+        )
+
+    total_base_volume = sum(
+        item["base_volume"] for item in records.values()
+    )
+
+    total_quote_volume = sum(
+        item["quote_volume"] for item in records.values()
+    )
+
+    if total_base_volume <= 0 or total_quote_volume <= 0:
+        raise ValueError("حجم معاملات برای محاسبه VWAP کافی نیست")
+
+    vwap = total_quote_volume / total_base_volume
+
+    current_price = get_market_price()
+    distance_pct = ((current_price / vwap) - 1) * 100
+
+    if current_price > vwap:
+        position = "ABOVE"
+    elif current_price < vwap:
+        position = "BELOW"
+    else:
+        position = "AT"
+
+    return {
+        "symbol": SYMBOL,
+        "exchange": "TOOBIT",
+        "interval": "5m",
+        "anchor": "UTC_DAY",
+        "vwap": vwap,
+        "current_price": current_price,
+        "distance_pct": distance_pct,
+        "position": position,
+        "base_volume_sol": total_base_volume,
+        "quote_volume_usdt": total_quote_volume,
+        "candles_received": len(records),
+        "start_timestamp": session_start_ms // 1000,
+        "end_timestamp": end_exclusive_ms // 1000,
+    }
+
+async def toobit_vwap_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "در حال محاسبه VWAP روزانه SOL از Toobit ..."
+    )
+
+    try:
+        data = await asyncio.to_thread(
+            get_toobit_daily_vwap
+        )
+
+        position_labels = {
+            "ABOVE": "بالاتر از VWAP",
+            "BELOW": "پایین‌تر از VWAP",
+            "AT": "برابر با VWAP",
+        }
+
+        start_time = time.strftime(
+            "%Y-%m-%d %H:%M UTC",
+            time.gmtime(data["start_timestamp"])
+        )
+
+        end_time = time.strftime(
+            "%Y-%m-%d %H:%M UTC",
+            time.gmtime(data["end_timestamp"])
+        )
+
+        message = (
+            "✅ محاسبه VWAP موفق بود\n"
+            "━━━━━━━━━━━━━━\n"
+            f"صرافی: {data['exchange']}\n"
+            f"نماد: {data['symbol']}\n"
+            "تایم‌فریم: 5 دقیقه\n"
+            "بازه: روزانه از 00:00 UTC\n"
+            "━━━━━━━━━━━━━━\n"
+            f"قیمت فعلی: {data['current_price']:.4f} USDT\n"
+            f"VWAP روزانه: {data['vwap']:.4f} USDT\n"
+            f"فاصله از VWAP: {data['distance_pct']:+.3f}%\n"
+            f"موقعیت قیمت: {position_labels[data['position']]}\n"
+            "━━━━━━━━━━━━━━\n"
+            f"حجم تجمعی SOL: {data['base_volume_sol']:,.2f}\n"
+            f"حجم تجمعی USDT: ${data['quote_volume_usdt']:,.2f}\n"
+            f"تعداد کندل‌ها: {data['candles_received']}\n"
+            "━━━━━━━━━━━━━━\n"
+            f"شروع: {start_time}\n"
+            f"پایان: {end_time}\n"
+            "⚠️ این اطلاعات صرفاً آزمایشی است."
+        )
+
+        await update.message.reply_text(message)
+
+        logger.info(
+            "toobit_vwap_test_success position=%s distance_pct=%.4f candles=%d",
+            data["position"],
+            data["distance_pct"],
+            data["candles_received"],
+        )
+
+    except requests.RequestException:
+        logger.exception("toobit_vwap_request_failed")
+        await update.message.reply_text(
+            "❌ دریافت اطلاعات VWAP از Toobit ناموفق بود."
+        )
+
+    except Exception as error:
+        logger.exception("toobit_vwap_test_failed")
+        await update.message.reply_text(
+            f"❌ آزمایش VWAP ناموفق بود: {type(error).__name__}"
+        )
+
 def check_openmarket_connection():
     headers = _openmarket_headers()
     markets_response = requests.get(
@@ -1345,6 +1518,7 @@ def validate_handlers():
         "openmarket_test": openmarket_test,
         "openmarket_oi_test": openmarket_oi_test,
         "openmarket_cvd_test": openmarket_cvd_test,
+        "toobit_vwap_test": toobit_vwap_test,
     }
     missing = [name for name, callback in required_handlers.items() if not callable(callback)]
     if missing:
@@ -1367,6 +1541,7 @@ def main():
     app.add_handler(CommandHandler("openmarket_test", openmarket_test))
     app.add_handler(CommandHandler("openmarket_oi_test", openmarket_oi_test))
     app.add_handler(CommandHandler("openmarket_cvd_test", openmarket_cvd_test))
+    app.add_handler(CommandHandler("toobit_vwap_test", toobit_vwap_test))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
 
     app.job_queue.run_repeating(
