@@ -327,10 +327,9 @@ def get_candles(interval):
 
     interval_ms = INTERVAL_MS[interval]
     end_time = int(time.time() * 1000)
-    start_time = end_time - interval_ms * 160
-
+    start_time = end_time - interval_ms * 160 
     data = request_json(
-        TOOBIT_BASE + "/quote/v1/klines"
+        TOOBIT_BASE + "/quote/v1/klines",
         params={
             "symbol": TOOBIT_SYMBOL,
             "interval": interval,
