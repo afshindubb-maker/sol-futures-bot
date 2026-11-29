@@ -473,9 +473,10 @@ def indicators(df):
 
 
 
+
+
 def analyze_market():
-    # Fetch independent market-data requests concurrently. The caller should
-    # run this synchronous function in a worker thread (asyncio.to_thread).
+    # Fetch independent market-data requests concurrently.
     with ThreadPoolExecutor(max_workers=4) as executor:
         candle_futures = {
             "5m": executor.submit(get_candles, "5m"),
@@ -494,32 +495,49 @@ def analyze_market():
     b = frames["15m"].iloc[-1]
     c = frames["1h"].iloc[-1]
 
+    # Validate ADX and DMI values on all timeframes.
+    for timeframe, row in [
+        ("5m", a), ("15m", b), ("1h", c)
+    ]:
+        for column in ["adx", "plus_di", "minus_di"]:
+            value = row[column]
+            if pd.isna(value) or not 0 <= value <= 100:
+                raise ValueError(
+                    f"مقدار {column} در تایم‌فریم {timeframe} نامعتبر است"
+                )
+
     long_score = 0
     short_score = 0
 
+    # EMA trend across 15m and 1h.
     for x in [b, c]:
         if x["ema20"] > x["ema50"]:
             long_score += 1
         elif x["ema20"] < x["ema50"]:
             short_score += 1
 
+    # EMA trend on 5m.
     if a["ema20"] > a["ema50"]:
         long_score += 1
     elif a["ema20"] < a["ema50"]:
         short_score += 1
 
+    # MACD on 5m.
     if a["macd"] > a["signal"]:
         long_score += 1
     elif a["macd"] < a["signal"]:
         short_score += 1
 
+    # RSI on 5m.
     if 50 < a["rsi"] < 70:
         long_score += 1
     elif 30 < a["rsi"] < 50:
         short_score += 1
 
     avg_volume = frames["5m"]["volume"].iloc[-21:-1].mean()
-    volume_ok = bool(pd.notna(avg_volume) and a["volume"] > avg_volume * 1.2)
+    volume_ok = bool(
+        pd.notna(avg_volume) and a["volume"] > avg_volume * 1.2
+    )
 
     atr = float(a["atr"])
 
@@ -534,17 +552,11 @@ def analyze_market():
 
     if long_score >= 4 and long_score > short_score:
         bias = "LONG"
-        if volume_ok:
-            direction = "LONG"
-        else:
-            direction = "WAIT_VOLUME"
+        direction = "LONG" if volume_ok else "WAIT_VOLUME"
 
     elif short_score >= 4 and short_score > long_score:
         bias = "SHORT"
-        if volume_ok:
-            direction = "SHORT"
-        else:
-            direction = "WAIT_VOLUME"
+        direction = "SHORT" if volume_ok else "WAIT_VOLUME"
 
     result = {
         "price": price,
@@ -554,8 +566,16 @@ def analyze_market():
         "short": short_score,
         "rsi": float(a["rsi"]),
         "atr": atr,
-        "volume": volume_ok
+        "volume": volume_ok,
     }
+
+    # Diagnostic ADX and DMI values.
+    for timeframe, row in [
+        ("5m", a), ("15m", b), ("1h", c)
+    ]:
+        result[f"adx_{timeframe}"] = float(row["adx"])
+        result[f"plus_di_{timeframe}"] = float(row["plus_di"])
+        result[f"minus_di_{timeframe}"] = float(row["minus_di"])
 
     if direction == "LONG":
         result["sl"] = price - 1.5 * atr
@@ -570,12 +590,31 @@ def analyze_market():
         result["tp3"] = price - 4.5 * atr
 
     logger.info(
-        "analysis_complete direction=%s bias=%s long_score=%d short_score=%d volume_ok=%s",
-        result["direction"], result["bias"],
-        result["long"], result["short"], result["volume"],
+        "analysis_complete direction=%s bias=%s "
+        "long_score=%d short_score=%d volume_ok=%s "
+        "adx_5m=%.2f plus_di_5m=%.2f minus_di_5m=%.2f "
+        "adx_15m=%.2f plus_di_15m=%.2f minus_di_15m=%.2f "
+        "adx_1h=%.2f plus_di_1h=%.2f minus_di_1h=%.2f",
+        result["direction"],
+        result["bias"],
+        result["long"],
+        result["short"],
+        result["volume"],
+        result["adx_5m"],
+        result["plus_di_5m"],
+        result["minus_di_5m"],
+        result["adx_15m"],
+        result["plus_di_15m"],
+        result["minus_di_15m"],
+        result["adx_1h"],
+        result["plus_di_1h"],
+        result["minus_di_1h"],
     )
+
     save_history(result)
     return result
+
+
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
