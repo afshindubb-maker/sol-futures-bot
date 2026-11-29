@@ -9,6 +9,7 @@ import logging
 import random
 import re
 import math
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
@@ -74,7 +75,7 @@ for _handler in logging.getLogger().handlers:
     )
 
 logger = logging.getLogger("sol_futures_bot")
-BOT_BUILD = "stage3-diagnostic-history"
+BOT_BUILD = "stage4-diagnostic-summary"
 
 TOOBIT_BASE = "https://api.toobit.com"
 TOOBIT_SYMBOL = "SOL-SWAP-USDT"
@@ -2172,6 +2173,210 @@ async def diagnostics_csv(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+def _diagnostic_bool(value):
+    """Parse booleans written by csv.DictWriter in a tolerant way."""
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"true", "1", "yes", "y"}
+
+
+def _diagnostic_number(value):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _diagnostic_timestamp(value):
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+        return parsed.timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _diagnostic_primary_blocker(row):
+    """Return the first entry gate that blocks the scored trade direction."""
+    long_score = _diagnostic_number(row.get("long_score")) or 0
+    short_score = _diagnostic_number(row.get("short_score")) or 0
+
+    if long_score >= 4 and long_score > short_score:
+        side = "LONG"
+    elif short_score >= 4 and short_score > long_score:
+        side = "SHORT"
+    else:
+        return "امتیاز ناکافی"
+
+    if not _diagnostic_bool(row.get("volume_ok")):
+        return "حجم تأیید نشده"
+    if side == "LONG" and row.get("vwap_position") != "ABOVE":
+        return "VWAP لانگ را تأیید نکرده"
+    if side == "SHORT" and row.get("vwap_position") != "BELOW":
+        return "VWAP شورت را تأیید نکرده"
+    if not (
+        _diagnostic_bool(row.get("trend_strength_5m_ok"))
+        and _diagnostic_bool(row.get("trend_strength_15m_ok"))
+    ):
+        return "قدرت ADX کافی نیست"
+    if side == "LONG":
+        dmi_ok = (
+            _diagnostic_bool(row.get("long_dmi_5m_ok"))
+            and _diagnostic_bool(row.get("long_dmi_15m_ok"))
+        )
+    else:
+        dmi_ok = (
+            _diagnostic_bool(row.get("short_dmi_5m_ok"))
+            and _diagnostic_bool(row.get("short_dmi_15m_ok"))
+        )
+    if not dmi_ok:
+        return "جهت DMI همسو نیست"
+    if not _diagnostic_bool(row.get("confirmation_available")):
+        return "داده OI/CVD کامل نیست"
+    confirmation_key = "long_confirmation" if side == "LONG" else "short_confirmation"
+    if not _diagnostic_bool(row.get(confirmation_key)):
+        return "تأیید نهایی OI+CVD ناقص است"
+    return "تمام فیلترهای ورود تأیید شده"
+
+
+def build_diagnostics_summary(path=DIAGNOSTICS_FILE):
+    """Summarize unique 5-minute analysis windows, ignoring repeated runs."""
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return "هنوز گزارش تشخیصی ثبت نشده است. ابتدا /analyze را اجرا کن."
+
+    with open(path, "r", newline="", encoding="utf-8-sig") as csv_file:
+        rows = list(csv.DictReader(csv_file))
+    if not rows:
+        return "گزارش تشخیصی خالی است."
+
+    # Multiple manual/automatic analyses in the same 5-minute execution
+    # window are one observation. Keep the latest row from each window.
+    windows = {}
+    for index, row in enumerate(rows):
+        timestamp = _diagnostic_timestamp(row.get("time"))
+        if timestamp is None:
+            key = ("unparsed", index)
+            timestamp = float(index)
+        else:
+            key = ("5m", int(timestamp // 300))
+        current = windows.get(key)
+        if current is None or timestamp >= current[0]:
+            windows[key] = (timestamp, index, row)
+
+    samples = [item[2] for item in sorted(windows.values(), key=lambda item: item[0])]
+    sample_count = len(samples)
+    blocker_counts = Counter(_diagnostic_primary_blocker(row) for row in samples)
+    direction_counts = Counter((row.get("direction") or "نامشخص") for row in samples)
+
+    volume_failed = sum(not _diagnostic_bool(row.get("volume_ok")) for row in samples)
+    adx_passed = sum(
+        _diagnostic_bool(row.get("trend_strength_5m_ok"))
+        and _diagnostic_bool(row.get("trend_strength_15m_ok"))
+        for row in samples
+    )
+    short_dmi_passed = sum(
+        _diagnostic_bool(row.get("short_dmi_5m_ok"))
+        and _diagnostic_bool(row.get("short_dmi_15m_ok"))
+        for row in samples
+    )
+    long_dmi_passed = sum(
+        _diagnostic_bool(row.get("long_dmi_5m_ok"))
+        and _diagnostic_bool(row.get("long_dmi_15m_ok"))
+        for row in samples
+    )
+    oi_confirmed = sum(
+        _diagnostic_bool(row.get("long_oi_ok"))
+        or _diagnostic_bool(row.get("short_oi_ok"))
+        for row in samples
+    )
+    cvd_sell = sum(row.get("cvd_direction") == "SELL_DOMINANT" for row in samples)
+    volume_ratios = [
+        value for row in samples
+        if (value := _diagnostic_number(row.get("volume_ratio"))) is not None
+    ]
+    average_volume_ratio = (
+        sum(volume_ratios) / len(volume_ratios) if volume_ratios else None
+    )
+
+    lines = [
+        "📊 خلاصه گزارش تشخیصی SOL",
+        "━━━━━━━━━━━━━━",
+        f"ردیف‌های ثبت‌شده: {len(rows)}",
+        f"بازه‌های مستقل ۵ دقیقه‌ای: {sample_count}",
+        "تحلیل‌های تکراری در یک بازه ۵ دقیقه‌ای فقط یک‌بار شمرده شده‌اند.",
+        "━━━━━━━━━━━━━━",
+        "📌 وضعیت تحلیل‌ها:",
+    ]
+    for label, key in [
+        ("عدم ورود", "NO TRADE"),
+        ("انتظار حجم", "WAIT_VOLUME"),
+        ("انتظار VWAP", "WAIT_VWAP"),
+        ("انتظار ADX", "WAIT_ADX"),
+        ("انتظار DMI", "WAIT_DMI"),
+        ("انتظار OI/CVD", "WAIT_CONFIRMATION"),
+        ("لانگ", "LONG"),
+        ("شورت", "SHORT"),
+    ]:
+        count = direction_counts.get(key, 0)
+        if count:
+            lines.append(f"• {label}: {count}")
+
+    lines.extend([
+        "━━━━━━━━━━━━━━",
+        "🔎 موانع اصلی طبق ترتیب فیلترهای ورود:",
+    ])
+    for label, count in blocker_counts.most_common(5):
+        lines.append(f"• {label}: {count} از {sample_count}")
+
+    lines.extend([
+        "━━━━━━━━━━━━━━",
+        "📐 وضعیت مستقل فیلترها:",
+        f"• حجم تأییدنشده: {volume_failed} از {sample_count}",
+        f"• ADX هر دو تایم‌فریم مناسب: {adx_passed} از {sample_count}",
+        f"• DMI همسو با لانگ: {long_dmi_passed} از {sample_count}",
+        f"• DMI همسو با شورت: {short_dmi_passed} از {sample_count}",
+        f"• OI دارای تأیید رشد: {oi_confirmed} از {sample_count}",
+        f"• CVD با غلبه فروش: {cvd_sell} از {sample_count}",
+    ])
+    if average_volume_ratio is not None:
+        lines.append(f"• میانگین نسبت حجم: {average_volume_ratio:.3f} برابر")
+
+    lines.extend(["━━━━━━━━━━━━━━", "🕒 آخرین بازه‌های مستقل:"])
+    for row in samples[-5:][::-1]:
+        timestamp_text = str(row.get("time", "نامشخص"))
+        if len(timestamp_text) > 19:
+            timestamp_text = timestamp_text[:19].replace("T", " ")
+        price_value = _diagnostic_number(row.get("price"))
+        long_value = _diagnostic_number(row.get("long_score")) or 0
+        short_value = _diagnostic_number(row.get("short_score")) or 0
+        price_text = f"{price_value:.4f}" if price_value is not None else "نامشخص"
+        blocker = _diagnostic_primary_blocker(row)
+        lines.append(
+            f"• {timestamp_text} | قیمت {price_text} | "
+            f"L {long_value:.0f}/5 - S {short_value:.0f}/5 | {blocker}"
+        )
+
+    lines.extend([
+        "━━━━━━━━━━━━━━",
+        "این گزارش فقط داده‌ها را خلاصه می‌کند؛ شروط ورود و آستانه‌ها تغییر نمی‌کنند.",
+    ])
+    return "\n".join(lines)
+
+
+async def diagnostics_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Send a deduplicated summary of the diagnostic analysis history."""
+    try:
+        message = await asyncio.to_thread(build_diagnostics_summary)
+        await update.message.reply_text(message)
+    except Exception:
+        logger.exception("diagnostics_summary_failed")
+        await update.message.reply_text(
+            "ساخت خلاصه گزارش ناموفق بود. Logs سرویس آزمایشی را بررسی کن."
+        )
+
+
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "راهنمای ربات تحلیل فیوچرز SOL\n\n"
@@ -2179,7 +2384,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "💰 قیمت لحظه‌ای: دریافت قیمت SOL از Toobit\n"
         "📜 پنج تحلیل آخر: نمایش تاریخچه تحلیل‌ها\n\n"
         "دستورهای متنی: /price ، /analyze ، /history ، /help\n"
-        "دریافت گزارش کامل فیلترها: /diagnostics_csv\n"
+        "خلاصه گزارش فیلترها: /diagnostics_summary\n"
+        "دریافت فایل کامل گزارش: /diagnostics_csv\n"
         "آزمایش‌ها: /toobit_vwap_test ، /openmarket_test ، "
         "/openmarket_oi_test ، /openmarket_cvd_test",
         reply_markup=MAIN_MENU,
@@ -2213,6 +2419,7 @@ def validate_handlers():
         "openmarket_cvd_test": openmarket_cvd_test,
         "toobit_vwap_test": toobit_vwap_test,
         "diagnostics_csv": diagnostics_csv,
+        "diagnostics_summary": diagnostics_summary,
     }
     missing = [
         name
@@ -2243,6 +2450,7 @@ def main():
     app.add_handler(CommandHandler("openmarket_cvd_test", openmarket_cvd_test))
     app.add_handler(CommandHandler("toobit_vwap_test", toobit_vwap_test))
     app.add_handler(CommandHandler("diagnostics_csv", diagnostics_csv))
+    app.add_handler(CommandHandler("diagnostics_summary", diagnostics_summary))
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router)
     )
