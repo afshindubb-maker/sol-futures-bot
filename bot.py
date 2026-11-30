@@ -75,7 +75,7 @@ for _handler in logging.getLogger().handlers:
     )
 
 logger = logging.getLogger("sol_futures_bot")
-BOT_BUILD = "stage7-shadow-net-cvd-fix"
+BOT_BUILD = "stage8-shadow-wave-mfe-mae"
 
 TOOBIT_BASE = "https://api.toobit.com"
 TOOBIT_SYMBOL = "SOL-SWAP-USDT"
@@ -136,6 +136,8 @@ SHADOW_FIELDS = [
     "sample_id", "recorded_at_utc", "candle_close_time_utc",
     "symbol", "direction", "candidate_trigger", "entry_reference",
     "entry_price", "actual_direction", "actual_bias", "entry_gate_blocker",
+    "estimated_round_trip_cost_pct",
+    "wave_id", "wave_anchor_sample_id", "wave_member_count", "wave_position",
     "long_score", "short_score", "volume_ok", "volume_ratio",
     "vwap_position", "adx_5m", "adx_15m",
     "long_dmi_ok", "short_dmi_ok",
@@ -145,10 +147,30 @@ SHADOW_FIELDS = [
     "long_cvd_ok", "short_cvd_ok",
     "confirmation_available", "long_confirmation", "short_confirmation",
     "exit_15m_price", "exit_15m_time_utc", "return_15m_pct", "outcome_15m",
+    "mfe_15m_pct", "mae_15m_pct", "return_15m_net_pct", "outcome_15m_net",
     "exit_30m_price", "exit_30m_time_utc", "return_30m_pct", "outcome_30m",
+    "mfe_30m_pct", "mae_30m_pct", "return_30m_net_pct", "outcome_30m_net",
     "exit_60m_price", "exit_60m_time_utc", "return_60m_pct", "outcome_60m",
+    "mfe_60m_pct", "mae_60m_pct", "return_60m_net_pct", "outcome_60m_net",
 ]
 SHADOW_HORIZONS_MINUTES = (15, 30, 60)
+# Consecutive candidates of the same direction, no more than ten minutes
+# apart, are treated as one market wave for statistical summaries.
+SHADOW_WAVE_MAX_GAP_MINUTES = 10
+# Illustrative round-trip friction scenario (fees + slippage), in percent.
+# Override with SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT in the deployment env.
+try:
+    _shadow_cost_setting = float(
+        os.getenv("SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT", "0.10")
+    )
+    if not math.isfinite(_shadow_cost_setting):
+        raise ValueError("Shadow cost must be finite")
+    SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT = max(0.0, _shadow_cost_setting)
+except (TypeError, ValueError):
+    SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT = 0.10
+    logging.getLogger("sol_futures_bot").warning(
+        "invalid_shadow_cost_setting using_default=0.10"
+    )
 
 CHAT_IDS = set()
 LAST_ALERT_STATUS = {}
@@ -1708,6 +1730,11 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
         "actual_direction": data.get("direction", ""),
         "actual_bias": data.get("bias", ""),
         "entry_gate_blocker": _shadow_candidate_blocker(data, direction),
+        "estimated_round_trip_cost_pct": f"{SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT:.6f}",
+        "wave_id": "",
+        "wave_anchor_sample_id": "",
+        "wave_member_count": "",
+        "wave_position": "",
         "long_score": data.get("long", ""),
         "short_score": data.get("short", ""),
         "volume_ok": data.get("volume", ""),
@@ -1732,21 +1759,124 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
         "short_confirmation": data.get("short_confirmation", ""),
         "exit_15m_price": "", "exit_15m_time_utc": "",
         "return_15m_pct": "", "outcome_15m": "",
+        "mfe_15m_pct": "", "mae_15m_pct": "",
+        "return_15m_net_pct": "", "outcome_15m_net": "",
         "exit_30m_price": "", "exit_30m_time_utc": "",
         "return_30m_pct": "", "outcome_30m": "",
+        "mfe_30m_pct": "", "mae_30m_pct": "",
+        "return_30m_net_pct": "", "outcome_30m_net": "",
         "exit_60m_price": "", "exit_60m_time_utc": "",
         "return_60m_pct": "", "outcome_60m": "",
+        "mfe_60m_pct": "", "mae_60m_pct": "",
+        "return_60m_net_pct": "", "outcome_60m_net": "",
     }
 
 
-def update_shadow_testing(data, five_minute_frame):
-    """Create rejected pressure candidates and measure 15/30/60m candle-close returns.
+def _shadow_assign_waves(rows):
+    """Assign sequential wave IDs; a direction flip or long gap starts a wave."""
+    ordered = []
+    for index, row in enumerate(rows):
+        try:
+            stamp = datetime.fromisoformat(
+                row["candle_close_time_utc"].replace("Z", "+00:00")
+            ).timestamp()
+        except (TypeError, ValueError, KeyError, AttributeError):
+            row["wave_id"] = ""
+            row["wave_anchor_sample_id"] = ""
+            row["wave_member_count"] = ""
+            row["wave_position"] = ""
+            continue
+        ordered.append((stamp, index, row))
 
-    Candidate trigger is deliberately independent of score, volume, VWAP,
-    OI, and the stricter CVD interval-majority confirmation. Both 5m+15m DMI
-    and the net CVD direction must agree. The stricter long_cvd_ok/short_cvd_ok
-    flags are stored as metadata so their value can be evaluated later. This
-    function never changes the production direction or creates an exchange order.
+    current_direction = None
+    current_wave_id = None
+    current_anchor_id = None
+    previous_stamp = None
+    current_position = 0
+    members_by_wave = Counter()
+    max_gap_seconds = SHADOW_WAVE_MAX_GAP_MINUTES * 60
+
+    for stamp, _, row in sorted(ordered, key=lambda item: (item[0], item[1])):
+        direction = row.get("direction")
+        if direction not in ("LONG", "SHORT"):
+            continue
+
+        starts_new_wave = (
+            current_wave_id is None
+            or direction != current_direction
+            or previous_stamp is None
+            or stamp - previous_stamp > max_gap_seconds
+        )
+        if starts_new_wave:
+            current_direction = direction
+            current_anchor_id = str(row.get("sample_id") or f"{direction}:{int(stamp)}")
+            current_wave_id = f"{TOOBIT_SYMBOL}:{direction}:WAVE:{int(stamp)}"
+            current_position = 1
+        else:
+            current_position += 1
+
+        row["wave_id"] = current_wave_id
+        row["wave_anchor_sample_id"] = current_anchor_id
+        row["wave_position"] = current_position
+        members_by_wave[current_wave_id] += 1
+        previous_stamp = stamp
+
+    for _, _, row in ordered:
+        wave_id = row.get("wave_id")
+        if wave_id:
+            row["wave_member_count"] = members_by_wave[wave_id]
+    return rows
+
+
+def _shadow_directional_excursions(direction, entry_price, path_candles):
+    """Return positive MFE/MAE magnitudes from completed candle highs/lows."""
+    if path_candles.empty:
+        return None, None
+    highs = pd.to_numeric(path_candles["high"], errors="coerce")
+    lows = pd.to_numeric(path_candles["low"], errors="coerce")
+    highs = highs[highs.map(lambda value: math.isfinite(value) if pd.notna(value) else False)]
+    lows = lows[lows.map(lambda value: math.isfinite(value) if pd.notna(value) else False)]
+    if highs.empty or lows.empty:
+        return None, None
+    highest = float(highs.max())
+    lowest = float(lows.min())
+    if direction == "LONG":
+        mfe = max(0.0, (highest / entry_price - 1.0) * 100.0)
+        mae = max(0.0, (entry_price - lowest) / entry_price * 100.0)
+    else:
+        mfe = max(0.0, (entry_price - lowest) / entry_price * 100.0)
+        mae = max(0.0, (highest - entry_price) / entry_price * 100.0)
+    return mfe, mae
+
+
+def _shadow_cost_for_row(row):
+    """Use the friction assumption captured when this candidate was recorded."""
+    try:
+        value = float(row.get("estimated_round_trip_cost_pct", ""))
+        if math.isfinite(value) and value >= 0:
+            return value
+    except (TypeError, ValueError):
+        pass
+    return SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT
+
+
+def _shadow_net_outcome(gross_return_pct, cost_pct=None):
+    cost = (
+        SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT
+        if cost_pct is None else max(0.0, float(cost_pct))
+    )
+    net_return = float(gross_return_pct) - cost
+    outcome = "POSITIVE" if net_return > 0 else "NEGATIVE" if net_return < 0 else "FLAT"
+    return net_return, outcome
+
+
+def update_shadow_testing(data, five_minute_frame):
+    """Record pressure candidates; score distinct waves and their path excursions.
+
+    Candidates remain research-only. Consecutive same-direction candidates
+    separated by at most ten minutes share a wave. Per-wave summary statistics
+    use only the first candidate in that wave to avoid counting overlapping
+    five-minute entries as independent observations.
     """
     if five_minute_frame is None or five_minute_frame.empty:
         return {"detected": 0, "created": 0, "updated": 0}
@@ -1763,13 +1893,8 @@ def update_shadow_testing(data, five_minute_frame):
         return {"detected": 0, "created": 0, "updated": 0}
 
     candidates = []
-    # Use the sign of net CVD flow for the shadow trigger, not the stricter
-    # interval-majority confirmation used by the real entry engine. This lets
-    # the shadow ledger measure whether that stricter CVD filter is useful.
-    # Only rejected candidates are tracked; real signals are not duplicated.
     cvd_direction = data.get("cvd_direction")
     cvd_available = bool(data.get("cvd_available"))
-
     long_cvd_pressure = cvd_available and cvd_direction == "BUY_DOMINANT"
     short_cvd_pressure = cvd_available and cvd_direction == "SELL_DOMINANT"
 
@@ -1784,8 +1909,6 @@ def update_shadow_testing(data, five_minute_frame):
                 data, "SHORT", candle_open_ms, entry_price
             ))
 
-    # End timestamps for the closed 5m candles; first close at/after each target
-    # is used, avoiding any use of an unfinished candle's high/low/close.
     candle_end_ms = pd.to_numeric(
         five_minute_frame["time"], errors="coerce"
     ) + INTERVAL_MS["5m"]
@@ -1824,41 +1947,86 @@ def update_shadow_testing(data, five_minute_frame):
             for horizon in SHADOW_HORIZONS_MINUTES:
                 suffix = f"{horizon}m"
                 outcome_key = f"outcome_{suffix}"
-                if row.get(outcome_key):
-                    continue
-                target_ms = start_ms + horizon * 60 * 1000
-                eligible = closed_candles[closed_candles["_end_ms"] >= target_ms]
-                if eligible.empty:
-                    continue
-                exit_row = eligible.iloc[0]
+                exit_price_key = f"exit_{suffix}_price"
+                exit_time_key = f"exit_{suffix}_time_utc"
+                return_key = f"return_{suffix}_pct"
+                mfe_key = f"mfe_{suffix}_pct"
+                mae_key = f"mae_{suffix}_pct"
+                net_return_key = f"return_{suffix}_net_pct"
+                net_outcome_key = f"outcome_{suffix}_net"
+
+                exit_ms = None
+                exit_price = None
+                if row.get(exit_time_key) and row.get(exit_price_key):
+                    try:
+                        exit_dt = datetime.fromisoformat(
+                            row[exit_time_key].replace("Z", "+00:00")
+                        )
+                        exit_ms = int(exit_dt.timestamp() * 1000)
+                        exit_price = float(row[exit_price_key])
+                    except (TypeError, ValueError):
+                        exit_ms = None
+                        exit_price = None
+
+                if not row.get(outcome_key):
+                    target_ms = start_ms + horizon * 60 * 1000
+                    eligible = closed_candles[closed_candles["_end_ms"] >= target_ms]
+                    if eligible.empty:
+                        continue
+                    exit_row = eligible.iloc[0]
+                    try:
+                        exit_price = float(exit_row["close"])
+                        exit_ms = int(exit_row["_end_ms"])
+                    except (TypeError, ValueError, KeyError):
+                        continue
+                    if not math.isfinite(exit_price) or exit_price <= 0:
+                        continue
+                    if exit_ms - target_ms > 15 * 60 * 1000:
+                        continue
+                    raw_move_pct = (exit_price / entry - 1.0) * 100.0
+                    directional_return = raw_move_pct if direction == "LONG" else -raw_move_pct
+                    outcome = (
+                        "POSITIVE" if directional_return > 0
+                        else "NEGATIVE" if directional_return < 0
+                        else "FLAT"
+                    )
+                    row[exit_price_key] = f"{exit_price:.10f}"
+                    row[exit_time_key] = _shadow_utc_iso(exit_ms / 1000.0)
+                    row[return_key] = f"{directional_return:+.6f}"
+                    row[outcome_key] = outcome
+                    row_changed = True
+
+                # Derive the cost-adjusted return for old and new records.
                 try:
-                    exit_price = float(exit_row["close"])
-                    exit_ms = int(exit_row["_end_ms"])
-                except (TypeError, ValueError, KeyError):
-                    continue
-                if not math.isfinite(exit_price) or exit_price <= 0:
-                    continue
-                # If data was unavailable for too long, don't mislabel a much
-                # later price as the requested horizon. Wait for a valid window.
-                if exit_ms - target_ms > 15 * 60 * 1000:
-                    continue
-                raw_move_pct = (exit_price / entry - 1.0) * 100.0
-                directional_return = (
-                    raw_move_pct if direction == "LONG" else -raw_move_pct
-                )
-                outcome = (
-                    "POSITIVE" if directional_return > 0
-                    else "NEGATIVE" if directional_return < 0
-                    else "FLAT"
-                )
-                row[f"exit_{suffix}_price"] = f"{exit_price:.10f}"
-                row[f"exit_{suffix}_time_utc"] = _shadow_utc_iso(exit_ms / 1000.0)
-                row[f"return_{suffix}_pct"] = f"{directional_return:+.6f}"
-                row[outcome_key] = outcome
-                row_changed = True
+                    gross_return = float(row.get(return_key, ""))
+                    if math.isfinite(gross_return) and not row.get(net_return_key):
+                        net_return, net_outcome = _shadow_net_outcome(
+                            gross_return, _shadow_cost_for_row(row)
+                        )
+                        row[net_return_key] = f"{net_return:+.6f}"
+                        row[net_outcome_key] = net_outcome
+                        row_changed = True
+                except (TypeError, ValueError):
+                    pass
+
+                # Compute MFE/MAE from future completed 5m candle highs/lows.
+                if exit_ms is not None and (not row.get(mfe_key) or not row.get(mae_key)):
+                    path_candles = closed_candles[
+                        (closed_candles["_end_ms"] > start_ms)
+                        & (closed_candles["_end_ms"] <= exit_ms)
+                    ]
+                    mfe, mae = _shadow_directional_excursions(
+                        direction, entry, path_candles
+                    )
+                    if mfe is not None and mae is not None:
+                        row[mfe_key] = f"{mfe:+.6f}"
+                        row[mae_key] = f"{mae:+.6f}"
+                        row_changed = True
+
             if row_changed:
                 updated += 1
 
+        _shadow_assign_waves(rows)
         if created or updated:
             _shadow_write_rows_locked(rows)
 
@@ -2897,66 +3065,167 @@ async def diagnostics_summary(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
 
 
+def _shadow_wave_anchors(rows):
+    """Return one first-sample representative for every same-direction wave."""
+    _shadow_assign_waves(rows)
+    waves = {}
+    for row in rows:
+        wave_id = row.get("wave_id") or row.get("sample_id")
+        if not wave_id:
+            continue
+        current = waves.get(wave_id)
+        try:
+            stamp = datetime.fromisoformat(
+                row["candle_close_time_utc"].replace("Z", "+00:00")
+            ).timestamp()
+        except (TypeError, ValueError, KeyError, AttributeError):
+            stamp = float("inf")
+        if current is None or stamp < current[0]:
+            waves[wave_id] = (stamp, row)
+    return [item[1] for item in waves.values()]
+
+
+def _shadow_average(values):
+    clean = []
+    for value in values:
+        try:
+            number = float(value)
+            if math.isfinite(number):
+                clean.append(number)
+        except (TypeError, ValueError):
+            continue
+    return sum(clean) / len(clean) if clean else None
+
+
 def build_shadow_summary(path=SHADOW_FILE):
-    """Summarize research-only shadow observations and their measured returns."""
+    """Summarize non-overlapping wave anchors, separated by direction."""
     if not os.path.exists(path) or os.path.getsize(path) == 0:
         return (
             "هنوز نمونه Shadow ثبت نشده است.\n"
-            "پس از Deploy نسخه Stage 7، تحلیل عادی /analyze یا پایش خودکار را اجرا کن."
+            "پس از Deploy نسخه Stage 8، تحلیل عادی /analyze یا پایش خودکار را اجرا کن."
         )
     with open(path, "r", newline="", encoding="utf-8-sig") as csv_file:
         rows = list(csv.DictReader(csv_file))
     if not rows:
         return "فایل Shadow خالی است."
 
-    long_count = sum(row.get("direction") == "LONG" for row in rows)
-    short_count = sum(row.get("direction") == "SHORT" for row in rows)
-    blocker_counts = Counter(row.get("entry_gate_blocker") or "نامشخص" for row in rows)
+    anchors = _shadow_wave_anchors(rows)
+    long_waves = [row for row in anchors if row.get("direction") == "LONG"]
+    short_waves = [row for row in anchors if row.get("direction") == "SHORT"]
+    blocker_counts = Counter(
+        row.get("entry_gate_blocker") or "نامشخص" for row in anchors
+    )
     lines = [
-        "🧪 گزارش Shadow Testing فیوچرز SOL",
+        "🧪 گزارش پیشرفته Shadow Testing فیوچرز SOL",
         "━━━━━━━━━━━━━━",
-        f"نامزدهای فرضی ثبت‌شده: {len(rows)}",
-        f"لانگ: {long_count} | شورت: {short_count}",
-        "مبنای ثبت: هم‌جهتی DMI در ۵m و ۱۵m به‌همراه جهت خالص CVD؛ "
-        "تأیید سخت‌گیرانه تعداد بازه‌های CVD جداگانه ارزیابی می‌شود.",
-        "این نامزدها سیگنال ورود نیستند و سفارش واقعی ندارند.",
+        f"نامزدهای خام ثبت‌شده: {len(rows)}",
+        f"موج‌های مستقل: {len(anchors)} | لانگ: {len(long_waves)} | شورت: {len(short_waves)}",
+        f"تعریف موج: نامزدهای هم‌جهت با فاصله حداکثر {SHADOW_WAVE_MAX_GAP_MINUTES} دقیقه؛ فقط اولین نامزد هر موج در آمار اصلی شمرده می‌شود.",
         "━━━━━━━━━━━━━━",
-        "🔎 علت رد شدن در موتور اصلی:",
+        "🔎 علت رد موتور اصلی (بر اساس اولین نامزد هر موج):",
     ]
-    for label, count in blocker_counts.most_common(5):
-        lines.append(f"• {label}: {count}")
-
-    lines.extend(["━━━━━━━━━━━━━━", "📈 نتیجه حرکت قیمت (بازده جهت‌دار خام):"])
-    for horizon in SHADOW_HORIZONS_MINUTES:
-        suffix = f"{horizon}m"
-        measured = [
-            row for row in rows
-            if row.get(f"outcome_{suffix}") in ("POSITIVE", "NEGATIVE", "FLAT")
-        ]
-        pending = sum(not row.get(f"outcome_{suffix}") for row in rows)
-        positive = sum(row.get(f"outcome_{suffix}") == "POSITIVE" for row in measured)
-        negative = sum(row.get(f"outcome_{suffix}") == "NEGATIVE" for row in measured)
-        flat = sum(row.get(f"outcome_{suffix}") == "FLAT" for row in measured)
-        returns = []
-        for row in measured:
-            try:
-                value = float(row.get(f"return_{suffix}_pct", ""))
-                if math.isfinite(value):
-                    returns.append(value)
-            except (TypeError, ValueError):
-                pass
-        average = sum(returns) / len(returns) if returns else None
-        average_text = f"{average:+.3f}%" if average is not None else "هنوز موجود نیست"
-        lines.append(
-            f"• {horizon} دقیقه: مثبت {positive} | منفی {negative} | "
-            f"خنثی {flat} | در انتظار {pending} | میانگین {average_text}"
-        )
+    if blocker_counts:
+        for label, count in blocker_counts.most_common(5):
+            lines.append(f"• {label}: {count}")
+    else:
+        lines.append("• داده‌ای موجود نیست")
 
     lines.extend([
         "━━━━━━━━━━━━━━",
-        "⚠️ بازده‌ها بر اساس قیمت بسته‌شدن کندل‌های ۵ دقیقه‌ای هستند؛ "
-        "کارمزد، لغزش قیمت و تأخیر اجرا در آن‌ها لحاظ نشده است.",
-        "این گزارش فقط برای ارزیابی است و هیچ آستانه یا شرط ورود را تغییر نمی‌دهد.",
+        f"💸 فرض پیش‌فرض هزینه رفت‌وبرگشت نامزدهای جدید: {SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT:.3f}%",
+        "هزینه فرضی هر نامزد هنگام ثبت ذخیره می‌شود؛ این عدد نرخ تأییدشده حساب Toobit نیست و با متغیر SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT قابل تنظیم است.",
+        "📈 نتایج موج‌ها (بازده جهت‌دار؛ نماینده هر موج = اولین نامزد):",
+    ])
+
+    for horizon in SHADOW_HORIZONS_MINUTES:
+        suffix = f"{horizon}m"
+        measured = [
+            row for row in anchors
+            if row.get(f"outcome_{suffix}") in ("POSITIVE", "NEGATIVE", "FLAT")
+        ]
+        pending = len(anchors) - len(measured)
+        gross_values = [row.get(f"return_{suffix}_pct", "") for row in measured]
+        net_values = []
+        net_outcomes = []
+        mfe_values = [row.get(f"mfe_{suffix}_pct", "") for row in measured]
+        mae_values = [row.get(f"mae_{suffix}_pct", "") for row in measured]
+        for row in measured:
+            raw_net = row.get(f"return_{suffix}_net_pct", "")
+            try:
+                net_value = float(raw_net)
+                if not math.isfinite(net_value):
+                    raise ValueError
+            except (TypeError, ValueError):
+                try:
+                    net_value = (
+                        float(row.get(f"return_{suffix}_pct", ""))
+                        - _shadow_cost_for_row(row)
+                    )
+                except (TypeError, ValueError):
+                    continue
+            net_values.append(net_value)
+            net_outcomes.append(
+                "POSITIVE" if net_value > 0 else "NEGATIVE" if net_value < 0 else "FLAT"
+            )
+
+        net_positive = sum(value == "POSITIVE" for value in net_outcomes)
+        net_negative = sum(value == "NEGATIVE" for value in net_outcomes)
+        net_flat = sum(value == "FLAT" for value in net_outcomes)
+        gross_avg = _shadow_average(gross_values)
+        net_avg = _shadow_average(net_values)
+        mfe_avg = _shadow_average(mfe_values)
+        mae_avg = _shadow_average(mae_values)
+        lines.append(
+            f"• {horizon} دقیقه: مثبت خالص {net_positive} | منفی خالص {net_negative} | "
+            f"خنثی {net_flat} | در انتظار {pending}"
+        )
+        lines.append(
+            f"  میانگین خام {gross_avg:+.3f}%" if gross_avg is not None
+            else "  میانگین خام هنوز موجود نیست"
+        )
+        lines.append(
+            f"  میانگین پس از هزینه فرضی {net_avg:+.3f}%" if net_avg is not None
+            else "  میانگین خالص هنوز موجود نیست"
+        )
+        lines.append(
+            f"  حرکت مساعد متوسط MFE: {mfe_avg:.3f}% | حرکت نامساعد متوسط MAE: {mae_avg:.3f}%"
+            if mfe_avg is not None and mae_avg is not None
+            else "  MFE/MAE هنوز برای همه موج‌ها موجود نیست"
+        )
+
+        for label, subset in (("لانگ", long_waves), ("شورت", short_waves)):
+            directional = [
+                row for row in subset
+                if row.get(f"outcome_{suffix}") in ("POSITIVE", "NEGATIVE", "FLAT")
+            ]
+            if not directional:
+                lines.append(f"  {label}: موج تکمیل‌شده‌ای ندارد.")
+                continue
+            dir_net = []
+            for row in directional:
+                try:
+                    value = float(row.get(f"return_{suffix}_net_pct", ""))
+                except (TypeError, ValueError):
+                    value = (
+                        float(row.get(f"return_{suffix}_pct", "0") or 0)
+                        - _shadow_cost_for_row(row)
+                    )
+                if math.isfinite(value):
+                    dir_net.append(value)
+            dir_avg = _shadow_average(dir_net)
+            dir_wins = sum(value > 0 for value in dir_net)
+            lines.append(
+                f"  {label}: تکمیل {len(directional)} | مثبت خالص {dir_wins} | "
+                f"میانگین خالص {dir_avg:+.3f}%" if dir_avg is not None
+                else f"  {label}: تکمیل {len(directional)} | میانگین خالص ناموجود"
+            )
+
+    lines.extend([
+        "━━━━━━━━━━━━━━",
+        "📌 MFE = بیشترین حرکت مساعد و MAE = بیشترین حرکت نامساعد بر اساس High/Low کندل‌های بسته‌شده است.",
+        "⚠️ هر موج فقط با اولین نامزد سنجیده می‌شود تا فرصت‌های متوالی و هم‌پوشان، نمونه مستقل شمرده نشوند.",
+        "بازده‌ها فرضی‌اند؛ ترتیب حرکت درون کندل، کارمزد واقعی، لغزش واقعی و تأخیر اجرا تضمین یا بازسازی نشده‌اند.",
+        "این گزارش پژوهشی است و هیچ شرط ورود یا سفارش واقعی را تغییر نمی‌دهد.",
     ])
     return "\n".join(lines)
 
@@ -2999,7 +3268,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "دستورهای متنی: /price ، /analyze ، /history ، /help\n"
         "خلاصه گزارش فیلترها: /diagnostics_summary\n"
         "دریافت فایل کامل گزارش: /diagnostics_csv\n"
-        "خلاصه آزمون فرضی: /shadow_summary\n"
+        "خلاصه آزمون فرضی موج‌ها: /shadow_summary\n"
         "دریافت فایل آزمون فرضی: /shadow_csv\n"
         "آزمایش‌ها: /toobit_vwap_test ، /openmarket_test ، "
         "/openmarket_oi_test ، /openmarket_cvd_test",
