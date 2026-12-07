@@ -91,7 +91,7 @@ BOT_BUILD = "stage9-ai-news-menu"
 # Optional AI assistant. The bot remains operational without this key; the AI
 # panel then explains which runtime variable needs to be configured.
 OPENAI_API_URL = "https://api.openai.com/v1/responses"
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6.2-sol")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6.2-astra")
 try:
     OPENAI_TIMEOUT_SECONDS = max(10, int(os.getenv("OPENAI_TIMEOUT_SECONDS", "45")))
 except (TypeError, ValueError):
