@@ -1,0 +1,155 @@
+name: Stage 9 Validation
+
+on:
+  push:
+    branches:
+      - stage9-ai-news
+  pull_request:
+    branches:
+      - stage9-ai-news
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Check Python syntax
+        run: python -m py_compile bot.py
+
+      - name: Test Stage 8 compatibility and Stage 9 features
+        run: |
+          python - <<'PY'
+          import math
+          import time
+          import pandas as pd
+          import bot
+
+          # All command handlers must exist and be callable.
+          bot.validate_handlers()
+
+          # Keep the five requested panels and the persistent home button.
+          labels = [button.text for row in bot.MAIN_MENU.keyboard for button in row]
+          expected = {
+              "📊 تحلیل بازار SOL",
+              "💰 قیمت لحظه‌ای",
+              "📜 پنج تحلیل آخر",
+              "ℹ️ راهنما",
+              "🤖 دستیار هوشمند AI",
+              "🏠 منوی اصلی",
+          }
+          assert expected.issubset(set(labels)), labels
+
+          # Security breach involving leaked credentials must be classified
+          # as a critical security event, not an ordinary market headline.
+          now = int(time.time())
+          base_article = {
+              "title": "Major crypto exchange data breach exposes customer passwords and API keys",
+              "summary": "Unauthorized access; customer credentials were exposed.",
+              "source_domain": "coindesk.com",
+              "published_ts": now,
+              "url": "https://www.coindesk.com/example-security-report",
+              "source_name": "CoinDesk",
+          }
+          first = bot._news_classify_article(dict(base_article))
+          assert first["category"] == "SECURITY", first
+          assert first["severity"] == "CRITICAL", first
+          assert first["sentiment"] == "BEARISH", first
+
+          # Two trusted publishers reporting the same story should be
+          # deduplicated and carry a multiple-publisher verification label.
+          second_raw = dict(base_article)
+          second_raw.update({
+              "source_domain": "cointelegraph.com",
+              "source_name": "Cointelegraph",
+              "url": "https://cointelegraph.com/example-security-report",
+          })
+          second = bot._news_classify_article(second_raw)
+          deduplicated = bot._news_deduplicate([first, second])
+          assert len(deduplicated) == 1, deduplicated
+          assert deduplicated[0]["verification"] == "MULTIPLE_PUBLISHERS", deduplicated[0]
+
+          # No fresh news source must fail closed for new entries.
+          old_cache = bot.NEWS_ITEMS_CACHE
+          old_refresh = bot.NEWS_LAST_REFRESH
+          old_healthy = bot.NEWS_HEALTHY_SOURCES
+          try:
+              with bot.NEWS_LOCK:
+                  bot.NEWS_ITEMS_CACHE = []
+                  bot.NEWS_LAST_REFRESH = 0.0
+                  bot.NEWS_HEALTHY_SOURCES = 0
+              stale_context = bot.get_news_context()
+              assert stale_context["fresh"] is False
+              assert stale_context["block_entries"] is True
+
+              with bot.NEWS_LOCK:
+                  bot.NEWS_LAST_REFRESH = time.time()
+                  bot.NEWS_HEALTHY_SOURCES = 1
+              fresh_context = bot.get_news_context()
+              assert fresh_context["fresh"] is True
+              assert fresh_context["block_entries"] is False
+          finally:
+              with bot.NEWS_LOCK:
+                  bot.NEWS_ITEMS_CACHE = old_cache
+                  bot.NEWS_LAST_REFRESH = old_refresh
+                  bot.NEWS_HEALTHY_SOURCES = old_healthy
+
+          # Responses API output parsing must handle both common response forms.
+          assert bot._openai_response_text({"output_text": "سلام"}) == "سلام"
+          fallback = {
+              "output": [{
+                  "type": "message",
+                  "content": [{"type": "output_text", "text": "پاسخ آزمایشی"}],
+              }]
+          }
+          assert bot._openai_response_text(fallback) == "پاسخ آزمایشی"
+
+          # Preserve the baseline RSI and ADX/DMI calculations.
+          def frame(closes):
+              return pd.DataFrame({
+                  "close": closes,
+                  "high": [value + 1 for value in closes],
+                  "low": [value - 1 for value in closes],
+              })
+
+          rising = bot.indicators(frame(list(range(100, 160))))
+          falling = bot.indicators(frame(list(range(160, 100, -1))))
+          flat = bot.indicators(frame([120] * 60))
+          assert rising["rsi"].iloc[-1] == 100
+          assert falling["rsi"].iloc[-1] == 0
+          assert flat["rsi"].iloc[-1] == 50
+          for result in (rising, falling, flat):
+              for column in ("adx", "plus_di", "minus_di"):
+                  values = result[column].astype(float)
+                  assert values.apply(math.isfinite).all(), column
+                  assert values.between(0, 100).all(), column
+          assert rising["plus_di"].iloc[-1] > rising["minus_di"].iloc[-1]
+          assert falling["minus_di"].iloc[-1] > falling["plus_di"].iloc[-1]
+          assert flat["adx"].iloc[-1] == 0
+
+          print("Stage 9 validation: PASSED")
+          print("- Five-panel menu and home button: OK")
+          print("- Handler registration: OK")
+          print("- Critical breach classification: OK")
+          print("- Multi-publisher deduplication: OK")
+          print("- News freshness safety gate: OK")
+          print("- OpenAI Responses output parsing: OK")
+          print("- Existing RSI / ADX / DMI tests: OK")
+          PY
