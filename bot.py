@@ -2241,7 +2241,7 @@ def _news_classify_article(article):
     positive_hits = [term for term in NEWS_POSITIVE_TERMS if term in text]
 
     crypto_context = any(term in text for term in NEWS_CRYPTO_CONTEXT_TERMS)
-    has_sol = bool(re.search(r"(?<![a-z0-9])(?:solana|\\$sol)(?![a-z0-9])", text))
+    has_sol = bool(re.search(r"(?<![a-z0-9])(?:solana|\$sol)(?![a-z0-9])", text))
     if has_sol:
         entity = "SOLANA"
     else:
@@ -3222,11 +3222,11 @@ def _openai_response_text(payload):
 def _is_bot_related_question(user_text):
     text = str(user_text or "").lower()
     patterns = (
-        r"\\bsol(?:ana)?\\b", r"\\$sol", r"\\btoobit\\b",
-        r"\\bcrypto\\b", r"\\bbitcoin\\b", r"\\bbtc\\b",
-        r"\\bethereum\\b", r"\\bopen.?interest\\b", r"\\boi\\b",
-        r"\\bcvd\\b", r"\\bshadow\\b", r"\\bvwap\\b",
-        r"\\border.?book\\b", r"\\bfutures\\b",
+        r"\bsol(?:ana)?\b", r"\$sol", r"\btoobit\b",
+        r"\bcrypto\b", r"\bbitcoin\b", r"\bbtc\b",
+        r"\bethereum\b", r"\bopen.?interest\b", r"\boi\b",
+        r"\bcvd\b", r"\bshadow\b", r"\bvwap\b",
+        r"\border.?book\b", r"\bfutures\b",
         r"ربات", r"سیگنال", r"تحلیل بازار", r"بازار سول",
         r"سولانا", r"رمزارز", r"کریپتو", r"فیوچرز",
         r"دفتر سفارش", r"حجم معاملات", r"سایه",
