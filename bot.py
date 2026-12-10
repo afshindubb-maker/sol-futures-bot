@@ -3083,6 +3083,15 @@ def analyze_market():
             order_book=order_book_data,
             recent_trades=recent_trades_data,
             probe_notional_usdt=probe_notional,
+            context={
+                key: result.get(key) for key in (
+                    "vwap_position", "vwap_distance_pct", "oi_available",
+                    "oi_change_sol_pct", "oi_interval_bias", "cvd_available",
+                    "cvd_net_delta_pct", "cvd_direction", "long_confirmation",
+                    "short_confirmation", "news_fresh", "news_bias",
+                    "news_verified_bias", "news_highest_severity",
+                ) if key in result
+            },
         )
         result["market_intelligence"] = market_intelligence
         inserted = append_market_intelligence_csv(
