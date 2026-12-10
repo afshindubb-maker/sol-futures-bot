@@ -88,7 +88,7 @@ for _handler in logging.getLogger().handlers:
     )
 
 logger = logging.getLogger("sol_futures_bot")
-BOT_BUILD = "stage9-ai-news-menu"
+BOT_BUILD = "stage9-market-intelligence"
 
 # Optional AI assistant. The bot remains operational without this key; the AI
 # panel then explains which runtime variable needs to be configured.
@@ -135,8 +135,7 @@ NEWS_PRIMARY_DOMAINS = {
 NEWS_SECURITY_TERMS = (
     "hack", "hacked", "exploit", "exploited", "breach", "data leak",
     "leaked", "leak", "stolen", "drained", "compromised", "ransomware",
-    "vulnerability", "attack", "phishing", "exposed", "exposure",
-    "unauthorized access", "unauthorised access",
+    "vulnerability", "phishing", "unauthorized access", "unauthorised access",
 )
 NEWS_CRYPTO_CONTEXT_TERMS = (
     "cryptocurrency", "crypto", "bitcoin", "btc", "ethereum", "eth",
@@ -2510,6 +2509,7 @@ def refresh_news(force=False):
     with NEWS_LOCK:
         # Preserve cached stories in case a feed temporarily omits an item.
         combined.extend(item for item in NEWS_ITEMS_CACHE if item.get("published_ts", 0) >= cutoff)
+        combined = [_news_classify_article(dict(item)) for item in combined]
         NEWS_ITEMS_CACHE = _news_deduplicate(combined)[:NEWS_CACHE_LIMIT]
         NEWS_LAST_REFRESH = time.time()
         NEWS_HEALTHY_SOURCES = healthy
@@ -3824,6 +3824,16 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                         "items": data.get("news_items", []),
                     }, max_items=1)
                     message = message + "\n\n" + compact_news
+                    intelligence = data.get("market_intelligence") or {}
+                    consistency = intelligence.get("signal_consistency", {}).get("status")
+                    flow = intelligence.get("order_flow", {})
+                    if consistency:
+                        message += (
+                            "\n🧠 پژوهش بازار: " + str(consistency)
+                            + " | دفتر سفارش: " + str(flow.get("book_bias", "ناموجود"))
+                            + " | Delta: " + str(flow.get("trade_bias", "ناموجود"))
+                            + "\n(این اطلاعات در وضعیت سیگنال دخالت ندارد.)"
+                        )
                     await context.bot.send_message(
                         chat_id=chat_id,
                         text=message,
