@@ -590,6 +590,25 @@ def format_market_intelligence(intelligence):
     spread = flow.get("spread_bps")
     imbalance = flow.get("depth_imbalance_pct")
     delta = flow.get("trade_delta_pct")
+    sweep = flow.get("hypothetical_sweep") or {}
+    buy_sweep = sweep.get("buy") or {}
+    sell_sweep = sweep.get("sell") or {}
+    buy_slippage = buy_sweep.get("estimated_slippage_bps")
+    sell_slippage = sell_sweep.get("estimated_slippage_bps")
+    def _slippage_label(side, estimate, item):
+        if not item:
+            return side + ": ناموجود"
+        if not item.get("complete"):
+            return side + ": عمق ناکافی"
+        return side + ": " + f"{estimate:.2f} bps" if isinstance(estimate, (int, float)) else side + ": ناموجود"
+    slippage_label = (
+        "لغزش فرضی یک‌طرفه (سفارش آزمایشی "
+        + str(buy_sweep.get("probe_notional_usdt", sell_sweep.get("probe_notional_usdt", "؟")))
+        + " USDT): "
+        + _slippage_label("خرید", buy_slippage, buy_sweep)
+        + " | "
+        + _slippage_label("فروش", sell_slippage, sell_sweep)
+    )
     nds_label = (
         "احتمال No Demand" if volume.get("no_demand_heuristic")
         else "احتمال No Supply" if volume.get("no_supply_heuristic")
@@ -618,6 +637,7 @@ def format_market_intelligence(intelligence):
         ),
         "دیوارها: " + wall_label,
         "Delta معاملات اخیر: " + (f"{delta:+.1f}%" if isinstance(delta, (int, float)) else "ناموجود"),
+        slippage_label,
         "سازگاری چندلایه با جهت فعلی: " + status_labels.get(consistency.get("status"), "نامشخص"),
         "این برچسب‌ها تخمینی‌اند؛ احتمال برد/امیدریاضی هنوز به‌دلیل نبود نمونه مستقل کافی محاسبه نمی‌شود.",
     ]
