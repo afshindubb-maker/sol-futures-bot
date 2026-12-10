@@ -391,8 +391,10 @@ def _source_direction(value):
 
 
 def build_market_intelligence(frames, signal_direction="NO TRADE", order_book=None,
-                              recent_trades=None, probe_notional_usdt=1000.0):
+                              recent_trades=None, probe_notional_usdt=1000.0,
+                              context=None):
     """Build research-only multi-layer features; never changes signal_direction."""
+    context = dict(context) if isinstance(context, dict) else {}
     price_action = {}
     volume_pressure = {}
     for timeframe in ("5m", "15m", "1h"):
@@ -421,6 +423,38 @@ def build_market_intelligence(frames, signal_direction="NO TRADE", order_book=No
                 confirmations.append(name)
             elif side:
                 contradictions.append(name)
+
+        vwap_position = context.get("vwap_position")
+        if (expected_side == "LONG" and vwap_position == "ABOVE") or (
+            expected_side == "SHORT" and vwap_position == "BELOW"
+        ):
+            confirmations.append("DAILY_VWAP")
+        elif (expected_side == "LONG" and vwap_position == "BELOW") or (
+            expected_side == "SHORT" and vwap_position == "ABOVE"
+        ):
+            contradictions.append("DAILY_VWAP")
+
+        if context.get("long_confirmation") is True and expected_side == "LONG":
+            confirmations.append("EXISTING_OI_CVD")
+        elif context.get("short_confirmation") is True and expected_side == "SHORT":
+            confirmations.append("EXISTING_OI_CVD")
+        elif (
+            context.get("long_confirmation") is True and expected_side == "SHORT"
+        ) or (
+            context.get("short_confirmation") is True and expected_side == "LONG"
+        ):
+            contradictions.append("EXISTING_OI_CVD")
+
+        verified_news_bias = context.get("news_verified_bias")
+        if verified_news_bias == "BULLISH" and expected_side == "LONG":
+            confirmations.append("VERIFIED_NEWS")
+        elif verified_news_bias == "BEARISH" and expected_side == "SHORT":
+            confirmations.append("VERIFIED_NEWS")
+        elif verified_news_bias == "BEARISH" and expected_side == "LONG":
+            contradictions.append("VERIFIED_NEWS")
+        elif verified_news_bias == "BULLISH" and expected_side == "SHORT":
+            contradictions.append("VERIFIED_NEWS")
+
         if contradictions and len(contradictions) > len(confirmations):
             consistency = "CONTRADICTORY"
         elif confirmations and not contradictions:
@@ -442,6 +476,15 @@ def build_market_intelligence(frames, signal_direction="NO TRADE", order_book=No
         "price_action": price_action,
         "volume_pressure": volume_pressure,
         "order_flow": order_flow,
+        "existing_context": {
+            key: context.get(key) for key in (
+                "vwap_position", "vwap_distance_pct", "oi_available",
+                "oi_change_sol_pct", "oi_interval_bias", "cvd_available",
+                "cvd_net_delta_pct", "cvd_direction", "long_confirmation",
+                "short_confirmation", "news_fresh", "news_bias",
+                "news_verified_bias", "news_highest_severity",
+            ) if key in context
+        },
         "signal_consistency": {
             "status": consistency,
             "confirmations": confirmations,
