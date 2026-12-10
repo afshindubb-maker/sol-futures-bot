@@ -37,6 +37,8 @@ from telegram.ext import (
 )
 from telegram.error import InvalidToken
 
+from market_intelligence import append_market_intelligence_csv, build_market_intelligence, format_market_intelligence
+
 
 # ---------------------------------------------------------------------------
 # Configuration and safe logging
@@ -196,6 +198,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HISTORY_FILE = os.path.join(BASE_DIR, "signals.csv")
 DIAGNOSTICS_FILE = os.path.join(BASE_DIR, "analysis_diagnostics.csv")
 SHADOW_FILE = os.path.join(BASE_DIR, "shadow_testing.csv")
+MARKET_INTELLIGENCE_FILE = os.path.join(BASE_DIR, "market_intelligence.csv")
 STATE_FILE = os.path.join(BASE_DIR, "bot_state.json")
 
 # Keep the existing CSV schema compatible with previously saved history files.
@@ -711,6 +714,32 @@ def get_market_price():
     if not math.isfinite(price) or price <= 0:
         raise ValueError("قیمت دریافتی نامعتبر است")
     return price
+
+
+def get_toobit_order_book():
+    """Fetch a small public Toobit USDT-M futures order-book snapshot."""
+    data = request_json(
+        TOOBIT_BASE + "/quote/v1/depth",
+        params={"symbol": TOOBIT_SYMBOL, "limit": 100},
+        timeout=12,
+        max_attempts=2,
+    )
+    if not isinstance(data, dict):
+        raise ValueError("ساختار پاسخ دفتر سفارش Toobit نامعتبر است")
+    return data
+
+
+def get_toobit_recent_trades():
+    """Fetch up to 60 recent public Toobit futures trades."""
+    data = request_json(
+        TOOBIT_BASE + "/quote/v1/trades",
+        params={"symbol": TOOBIT_SYMBOL, "limit": 60},
+        timeout=12,
+        max_attempts=2,
+    )
+    if not isinstance(data, list):
+        raise ValueError("ساختار پاسخ معاملات اخیر Toobit نامعتبر است")
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -2682,7 +2711,7 @@ async def news_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------------------------------------------------------------------------
 def analyze_market():
     """Combine Toobit technicals/VWAP with OpenMarket OI and CVD confirmation."""
-    with ThreadPoolExecutor(max_workers=7) as executor:
+    with ThreadPoolExecutor(max_workers=9) as executor:
         candle_futures = {
             "5m": executor.submit(get_candles, "5m"),
             "15m": executor.submit(get_candles, "15m"),
@@ -2691,6 +2720,8 @@ def analyze_market():
         price_future = executor.submit(get_market_price)
         oi_future = executor.submit(get_openmarket_open_interest)
         cvd_future = executor.submit(get_openmarket_cvd)
+        order_book_future = executor.submit(get_toobit_order_book)
+        recent_trades_future = executor.submit(get_toobit_recent_trades)
 
         price = price_future.result()
         vwap_future = executor.submit(get_toobit_daily_vwap, price)
@@ -2716,6 +2747,17 @@ def analyze_market():
         except Exception as error:
             cvd_error = type(error).__name__
             logger.warning("openmarket_cvd_unavailable error_type=%s", cvd_error)
+
+        order_book_data = None
+        recent_trades_data = None
+        try:
+            order_book_data = order_book_future.result()
+        except Exception as error:
+            logger.warning("toobit_order_book_unavailable error_type=%s", type(error).__name__)
+        try:
+            recent_trades_data = recent_trades_future.result()
+        except Exception as error:
+            logger.warning("toobit_recent_trades_unavailable error_type=%s", type(error).__name__)
 
     a = frames["5m"].iloc[-1]
     b = frames["15m"].iloc[-1]
@@ -2998,6 +3040,34 @@ def analyze_market():
     result["shadow_candidates_detected"] = shadow_stats["detected"]
     result["shadow_candidates_created"] = shadow_stats["created"]
     result["shadow_samples_updated"] = shadow_stats["updated"]
+
+    # Research-only features are calculated after the unchanged signal and Shadow baseline.
+    try:
+        try:
+            probe_notional = float(os.getenv("ORDERFLOW_PROBE_NOTIONAL_USDT", "1000"))
+        except (TypeError, ValueError):
+            probe_notional = 1000.0
+        market_intelligence = build_market_intelligence(
+            frames,
+            signal_direction=result.get("direction", "NO TRADE"),
+            order_book=order_book_data,
+            recent_trades=recent_trades_data,
+            probe_notional_usdt=probe_notional,
+        )
+        result["market_intelligence"] = market_intelligence
+        inserted = append_market_intelligence_csv(
+            MARKET_INTELLIGENCE_FILE, market_intelligence, TOOBIT_SYMBOL,
+            result.get("direction", "NO TRADE"),
+        )
+        logger.info(
+            "market_intelligence_recorded inserted=%s book=%s consistency=%s",
+            inserted,
+            market_intelligence.get("order_flow", {}).get("status"),
+            market_intelligence.get("signal_consistency", {}).get("status"),
+        )
+    except Exception:
+        logger.exception("market_intelligence_failed")
+        result["market_intelligence"] = None
 
     # Apply the news safety layer only after Shadow has recorded the original
     # technical state, so historical Shadow methodology remains unchanged.
@@ -3284,6 +3354,7 @@ async def configure_telegram_menu(application: Application):
         BotCommand("analyze", "تحلیل بازار SOL"),
         BotCommand("history", "پنج تحلیل آخر"),
         BotCommand("shadow_summary", "گزارش Shadow Testing"),
+        BotCommand("market_intel_csv", "داده پژوهشی هوشمندی بازار"),
         BotCommand("diagnostics_summary", "خلاصه عیب‌یابی تحلیل"),
         BotCommand("help", "راهنمای ربات"),
     ]
@@ -3392,6 +3463,8 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"{data['market_context_detail']}\n"
             "━━━━━━━━━━━━━━\n"
         )
+        message += format_market_intelligence(data.get("market_intelligence"))
+        message += "━━━━━━━━━━━━━━\n"
 
         if data["direction"] == "WAIT_NEWS":
             message += (
@@ -4223,6 +4296,22 @@ def build_shadow_summary(path=SHADOW_FILE):
     return "\n".join(lines)
 
 
+async def market_intel_csv(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Send the isolated research-only market intelligence CSV."""
+    try:
+        if not os.path.exists(MARKET_INTELLIGENCE_FILE) or os.path.getsize(MARKET_INTELLIGENCE_FILE) == 0:
+            await update.message.reply_text("هنوز داده پژوهشی ثبت نشده است. ابتدا /analyze اجرا کن.")
+            return
+        await update.message.reply_document(
+            document=MARKET_INTELLIGENCE_FILE,
+            filename="market_intelligence.csv",
+            caption="داده پژوهشی ساختار قیمت، حجم، دفتر سفارش و معاملات؛ مستقل از سیگنال و Shadow.",
+        )
+    except Exception:
+        logger.exception("market_intel_csv_export_failed")
+        await update.message.reply_text("ارسال فایل هوشمندی بازار ناموفق بود؛ Logs را بررسی کن.")
+
+
 async def shadow_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         message = await asyncio.to_thread(build_shadow_summary)
@@ -4264,6 +4353,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "منوی فرمان تلگرام: /menu ، /ai ، /news ، /price ، /analyze ، /history\n"
         "خلاصه گزارش فیلترها: /diagnostics_summary | فایل: /diagnostics_csv\n"
         "خلاصه آزمون فرضی موج‌ها: /shadow_summary | فایل: /shadow_csv\n"
+        "داده پژوهشی هوشمندی بازار: /market_intel_csv\n"
         "آزمایش‌ها: /toobit_vwap_test ، /openmarket_test ، "
         "/openmarket_oi_test ، /openmarket_cvd_test",
         reply_markup=MAIN_MENU,
@@ -4316,6 +4406,7 @@ def validate_handlers():
         "diagnostics_summary": diagnostics_summary,
         "shadow_summary": shadow_summary,
         "shadow_csv": shadow_csv,
+        "market_intel_csv": market_intel_csv,
         "news_command": news_command,
         "menu_command": menu_command,
         "ai_panel": ai_panel,
@@ -4356,6 +4447,7 @@ def main():
     app.add_handler(CommandHandler("diagnostics_summary", diagnostics_summary))
     app.add_handler(CommandHandler("shadow_summary", shadow_summary))
     app.add_handler(CommandHandler("shadow_csv", shadow_csv))
+    app.add_handler(CommandHandler("market_intel_csv", market_intel_csv))
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router)
     )
