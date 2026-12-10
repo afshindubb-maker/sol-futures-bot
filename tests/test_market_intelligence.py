@@ -103,6 +103,19 @@ class PriceAndVolumeTests(unittest.TestCase):
         self.assertTrue(result["no_demand_heuristic"])
         self.assertFalse(result["no_supply_heuristic"])
 
+    def test_no_supply_heuristic_requires_support_location(self):
+        candles = sample_candles(25)
+        for row in candles[-11:-1]:
+            row["low"] = 100.98
+        candles[-1].update({
+            "open": 101.03, "high": 101.05, "low": 100.99,
+            "close": 101.00, "volume": 4.0,
+        })
+        result = analyze_volume_pressure(candles)
+        self.assertTrue(result["near_recent_support"])
+        self.assertTrue(result["no_supply_heuristic"])
+        self.assertFalse(result["no_demand_heuristic"])
+
     def test_insufficient_candles_are_not_guessed(self):
         self.assertEqual(analyze_price_action(sample_candles(8))["status"], "INSUFFICIENT_DATA")
         self.assertEqual(analyze_volume_pressure(sample_candles(8))["status"], "INSUFFICIENT_DATA")
