@@ -562,23 +562,41 @@ def format_market_intelligence(intelligence):
     }
     flow = intelligence.get("order_flow", {})
     action = intelligence.get("price_action", {}).get("5m", {})
+    action_15m = intelligence.get("price_action", {}).get("15m", {})
+    action_1h = intelligence.get("price_action", {}).get("1h", {})
     volume = intelligence.get("volume_pressure", {}).get("5m", {})
     spread = flow.get("spread_bps")
     imbalance = flow.get("depth_imbalance_pct")
     delta = flow.get("trade_delta_pct")
+    nds_label = (
+        "احتمال No Demand" if volume.get("no_demand_heuristic")
+        else "احتمال No Supply" if volume.get("no_supply_heuristic")
+        else "الگوی NDS مشخص نیست"
+    )
+    wall_label = (
+        f"سهم بزرگ‌ترین دیوار خرید/فروش: {flow['largest_bid_wall_share_pct']:.1f}%/"
+        f"{flow['largest_ask_wall_share_pct']:.1f}%"
+        if isinstance(flow.get("largest_bid_wall_share_pct"), (int, float))
+        and isinstance(flow.get("largest_ask_wall_share_pct"), (int, float))
+        else "تمرکز دیوارها ناموجود"
+    )
     lines = [
         "🧠 هوشمندی بازار (پژوهشی؛ بدون اثر بر سیگنال)",
-        "ساختار 5m: " + str(action.get("structure_bias", "نامشخص")),
+        "ساختار 5m/15m/1h: "
+        + "/".join(str(item.get("structure_bias", "نامشخص")) for item in (action, action_15m, action_1h)),
         "BOS: " + str(action.get("bos", "NONE")) + " | CHoCH: " + str(action.get("choch", "NONE")),
-        "شکار نقدینگی: " + str(action.get("sweep", "NONE")) + " | FVG: " + str(action.get("fvg", "NONE")),
-        "نسبت حجم 5m: " + (f"{volume['volume_ratio']:.2f}x" if isinstance(volume.get("volume_ratio"), (int, float)) else "ناموجود"),
+        "Sweep: " + str(action.get("sweep", "NONE")) + " | FVG: " + str(action.get("fvg", "NONE")),
+        "Inducement/LIT heuristic: " + str(action.get("inducement_hint", "NONE")),
+        "نسبت حجم 5m: " + (f"{volume['volume_ratio']:.2f}x" if isinstance(volume.get("volume_ratio"), (int, float)) else "ناموجود")
+        + " | NDS/VSA: " + nds_label,
         "Order Book: " + (
             f"عدم‌تعادل {imbalance:+.1f}% | Spread {spread:.1f} bps"
             if isinstance(imbalance, (int, float)) and isinstance(spread, (int, float))
             else "داده در دسترس نیست"
         ),
+        "دیوارها: " + wall_label,
         "Delta معاملات اخیر: " + (f"{delta:+.1f}%" if isinstance(delta, (int, float)) else "ناموجود"),
-        "سازگاری با جهت فعلی: " + status_labels.get(consistency.get("status"), "نامشخص"),
+        "سازگاری چندلایه با جهت فعلی: " + status_labels.get(consistency.get("status"), "نامشخص"),
         "این برچسب‌ها تخمینی‌اند؛ احتمال برد/امیدریاضی هنوز به‌دلیل نبود نمونه مستقل کافی محاسبه نمی‌شود.",
     ]
     return "\n".join(lines) + "\n"
