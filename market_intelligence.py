@@ -341,6 +341,7 @@ def summarize_order_flow(order_book, recent_trades, probe_notional_usdt=1000.0, 
     trade_total = buy_total + sell_total
     delta = buy_total - sell_total
     delta_pct = delta / trade_total * 100.0 if trade_total > 0 else None
+    trade_bias = "UNKNOWN"
     if imbalance is not None and imbalance >= 15:
         book_bias = "BUY_PRESSURE"
     elif imbalance is not None and imbalance <= -15:
