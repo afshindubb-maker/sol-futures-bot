@@ -192,6 +192,20 @@ class NewsAndAssistantRoutingTests(unittest.TestCase):
         self.assertEqual(result["relevance"], "CRYPTO_SECURITY")
         self.assertEqual(result["severity"], "CRITICAL")
 
+    def test_tickers_match_as_words_not_inside_unrelated_words(self):
+        unrelated = self.bot._news_classify_article({
+            "title": "Whether the company reports a new data exposure",
+            "summary": "A general corporate update.",
+            "source_domain": "example.com",
+        })
+        sol_news = self.bot._news_classify_article({
+            "title": "SOL network outage affects validators",
+            "summary": "Solana status update.",
+            "source_domain": "solana.com",
+        })
+        self.assertEqual(unrelated["relevance"], "IRRELEVANT")
+        self.assertEqual(sol_news["relevance"], "SOL_DIRECT")
+
     def test_general_questions_do_not_pull_bot_market_context(self):
         self.assertFalse(self.bot._is_bot_related_question("How do I cook rice?"))
         self.assertFalse(self.bot._is_bot_related_question("What is the capital of Japan?"))
