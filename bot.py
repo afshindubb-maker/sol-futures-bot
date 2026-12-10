@@ -138,7 +138,7 @@ NEWS_SECURITY_TERMS = (
     "vulnerability", "phishing", "unauthorized access", "unauthorised access",
 )
 NEWS_CRYPTO_CONTEXT_TERMS = (
-    "cryptocurrency", "crypto", "bitcoin", "btc", "ethereum", "eth",
+    "cryptocurrency", "crypto", "bitcoin", "ethereum",
     "solana", "$sol", "blockchain", "web3", "defi", "digital asset",
     "stablecoin", "binance", "coinbase", "kraken", "bybit", "okx",
     "ledger wallet", "metamask", "crypto wallet", "tokenized asset",
@@ -2239,8 +2239,9 @@ def _news_classify_article(article):
     negative_hits = [term for term in NEWS_NEGATIVE_TERMS if term in text]
     positive_hits = [term for term in NEWS_POSITIVE_TERMS if term in text]
 
-    crypto_context = any(term in text for term in NEWS_CRYPTO_CONTEXT_TERMS)
-    has_sol = bool(re.search(r"(?<![a-z0-9])(?:solana|\$sol)(?![a-z0-9])", text))
+    ticker_context = bool(re.search(r"(?<![a-z0-9])(?:btc|eth|sol)(?![a-z0-9])", text))
+    crypto_context = any(term in text for term in NEWS_CRYPTO_CONTEXT_TERMS) or ticker_context
+    has_sol = bool(re.search(r"(?<![a-z0-9])(?:solana|\$sol|sol)(?![a-z0-9])", text))
     if has_sol:
         entity = "SOLANA"
     else:
