@@ -7,6 +7,7 @@ from market_intelligence import (
     analyze_price_action,
     analyze_volume_pressure,
     append_market_intelligence_csv,
+    format_market_intelligence,
     build_market_intelligence,
     summarize_order_flow,
 )
@@ -163,6 +164,19 @@ class ResearchIsolationTests(unittest.TestCase):
                 rows = list(csv.DictReader(handle))
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["symbol"], "SOL-SWAP-USDT")
+
+    def test_report_labels_hypothetical_slippage_not_actual(self):
+        frames = {key: sample_candles() for key in ("5m", "15m", "1h")}
+        result = build_market_intelligence(
+            frames,
+            signal_direction="NO TRADE",
+            order_book={"b": [["100", "10"]], "a": [["101", "10"]]},
+            recent_trades=[],
+            probe_notional_usdt=100,
+        )
+        report = format_market_intelligence(result)
+        self.assertIn("لغزش فرضی یک‌طرفه", report)
+        self.assertIn("سفارش آزمایشی", report)
 
 
 class NewsAndAssistantRoutingTests(unittest.TestCase):
