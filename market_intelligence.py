@@ -106,11 +106,20 @@ def analyze_price_action(candles, pivot_left=2, pivot_right=2):
         result["structure_bias"] = "BEARISH"
 
     current = rows[-1]
+    previous_candle = rows[-2]
     previous_high = highs[-1]["price"] if highs else None
     previous_low = lows[-1]["price"] if lows else None
-    if previous_high is not None and current["close"] > previous_high:
+    if (
+        previous_high is not None
+        and previous_candle["close"] <= previous_high
+        and current["close"] > previous_high
+    ):
         result["bos"] = "BULLISH"
-    elif previous_low is not None and current["close"] < previous_low:
+    elif (
+        previous_low is not None
+        and previous_candle["close"] >= previous_low
+        and current["close"] < previous_low
+    ):
         result["bos"] = "BEARISH"
 
     if result["structure_bias"] == "BEARISH" and result["bos"] == "BULLISH":
@@ -176,9 +185,11 @@ def analyze_volume_pressure(candles, lookback=20):
         "range_ratio": None,
         "relative_volume": "UNKNOWN",
         "wide_range_high_volume": False,
+        "near_recent_resistance": False,
+        "near_recent_support": False,
         "no_demand_heuristic": False,
         "no_supply_heuristic": False,
-        "note": "NDS/VSA برچسبی احتمالی است و به‌تنهایی سیگنال نیست.",
+        "note": "NDS/VSA برچسبی احتمالی است؛ حجم، دامنه و محل قیمت باید هم‌زمان دیده شوند و این به‌تنهایی سیگنال نیست.",
     }
     if len(rows) < lookback + 1:
         return result
@@ -214,10 +225,21 @@ def analyze_volume_pressure(candles, lookback=20):
         average_last_two > 0 and current["volume"] < average_last_two
         and volume_ratio is not None and volume_ratio <= 0.75
     )
+    location_window = rows[-11:-1]
+    recent_resistance = max(item["high"] for item in location_window)
+    recent_support = min(item["low"] for item in location_window)
+    near_resistance = current["high"] >= recent_resistance * 0.995
+    near_support = current["low"] <= recent_support * 1.005
     up_close = current["close"] > current["open"]
     down_close = current["close"] < current["open"]
-    result["no_demand_heuristic"] = bool(up_close and narrow_range and low_participation)
-    result["no_supply_heuristic"] = bool(down_close and narrow_range and low_participation)
+    result["near_recent_resistance"] = bool(near_resistance)
+    result["near_recent_support"] = bool(near_support)
+    result["no_demand_heuristic"] = bool(
+        up_close and narrow_range and low_participation and near_resistance
+    )
+    result["no_supply_heuristic"] = bool(
+        down_close and narrow_range and low_participation and near_support
+    )
     return result
 
 
