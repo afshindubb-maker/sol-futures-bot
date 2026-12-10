@@ -93,6 +93,16 @@ class PriceAndVolumeTests(unittest.TestCase):
         self.assertGreater(result["volume_ratio"], 1.5)
         self.assertTrue(result["wide_range_high_volume"])
 
+    def test_no_demand_heuristic_is_flagged_without_becoming_a_signal(self):
+        candles = sample_candles(25)
+        candles[-1].update({
+            "open": 101.0, "high": 101.04, "low": 100.99,
+            "close": 101.02, "volume": 4.0,
+        })
+        result = analyze_volume_pressure(candles)
+        self.assertTrue(result["no_demand_heuristic"])
+        self.assertFalse(result["no_supply_heuristic"])
+
     def test_insufficient_candles_are_not_guessed(self):
         self.assertEqual(analyze_price_action(sample_candles(8))["status"], "INSUFFICIENT_DATA")
         self.assertEqual(analyze_volume_pressure(sample_candles(8))["status"], "INSUFFICIENT_DATA")
@@ -106,9 +116,22 @@ class ResearchIsolationTests(unittest.TestCase):
             signal_direction="LONG",
             order_book={"b": [["100", "10"]], "a": [["101", "10"]]},
             recent_trades=[],
+            context={
+                "vwap_position": "ABOVE",
+                "vwap_distance_pct": 0.25,
+                "long_confirmation": True,
+                "short_confirmation": False,
+                "news_fresh": True,
+                "news_bias": "BULLISH",
+                "news_verified_bias": "BULLISH",
+            },
         )
         self.assertTrue(result["research_only"])
         self.assertEqual(result["signal_direction_unchanged"], "LONG")
+        self.assertEqual(result["existing_context"]["vwap_position"], "ABOVE")
+        self.assertIn("DAILY_VWAP", result["signal_consistency"]["confirmations"])
+        self.assertIn("EXISTING_OI_CVD", result["signal_consistency"]["confirmations"])
+        self.assertIn("VERIFIED_NEWS", result["signal_consistency"]["confirmations"])
         self.assertIn("signal_consistency", result)
         self.assertEqual(
             result["empirical_expectancy"]["status"],
