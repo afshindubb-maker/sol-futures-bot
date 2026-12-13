@@ -59,9 +59,9 @@ class BitcoinContextTests(unittest.TestCase):
     def test_insufficient_btc_data_is_marked_partial_not_guessed(self):
         sol = candles(100, 0.1)
         btc = {
-            "5m": candles(50_000, 20, count=30),
-            "15m": candles(50_000, 20, count=30),
-            "1h": candles(50_000, 20, count=30),
+            "5m": candles(50_000, 20, count=12),
+            "15m": candles(50_000, 20, count=12),
+            "1h": candles(50_000, 20, count=12),
         }
         result = summarize_bitcoin_context(sol, btc, sol_direction="SHORT")
         self.assertEqual(result["status"], "PARTIAL")
