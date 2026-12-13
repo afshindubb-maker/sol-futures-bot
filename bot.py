@@ -3657,7 +3657,7 @@ async def account_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         snapshot = await asyncio.to_thread(fetch_account_snapshot, TOOBIT_SYMBOL)
         report = format_account_snapshot(snapshot)
         protection = assess_stop_loss_coverage(snapshot)
-        report += "\\n\\n" + format_stop_loss_coverage(protection)
+        report += "\n\n" + format_stop_loss_coverage(protection)
         await waiting.edit_text(report)
     except ToobitAccountError as error:
         logger.warning("toobit_account_read_failed error_type=%s", type(error).__name__)
