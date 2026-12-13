@@ -75,8 +75,10 @@ class ToobitAccountTests(unittest.TestCase):
     @patch("toobit_account.fetch_positions")
     @patch("toobit_account.fetch_account_leverage")
     @patch("toobit_account.fetch_open_orders")
+    @patch("toobit_account.fetch_open_algo_orders")
     def test_snapshot_filters_other_symbols_and_zero_positions(
-        self, open_orders_mock, leverage_mock, positions_mock, balance_mock
+        self, algo_orders_mock, open_orders_mock, leverage_mock,
+        positions_mock, balance_mock
     ):
         balance_mock.return_value = [
             {"coin": "USDT", "balance": "150", "availableBalance": "100"}
@@ -93,11 +95,17 @@ class ToobitAccountTests(unittest.TestCase):
             {"symbol": "SOL-SWAP-USDT", "orderId": "123", "side": "BUY_OPEN"},
             {"symbol": "BTC-SWAP-USDT", "orderId": "456", "side": "BUY_OPEN"},
         ]
+        algo_orders_mock.side_effect = [
+            [{"symbol": "SOL-SWAP-USDT", "orderId": "789", "type": "STOP_MARKET", "status": "ORDER_NEW"}],
+            [{"symbol": "SOL-SWAP-USDT", "orderId": "790", "type": "STOP_PROFIT_LOSS_MARKET", "status": "ORDER_NEW"}],
+        ]
         snapshot = fetch_account_snapshot("SOL-SWAP-USDT")
         self.assertEqual(len(snapshot["positions"]), 1)
         self.assertEqual(snapshot["positions"][0]["position"], "2")
         self.assertEqual(snapshot["leverage"]["leverage"], "5")
-        self.assertEqual(len(snapshot["open_orders"]), 1)
+        self.assertEqual(len(snapshot["regular_open_orders"]), 1)
+        self.assertEqual(len(snapshot["algo_open_orders"]), 2)
+        self.assertEqual(len(snapshot["open_orders"]), 3)
         self.assertIs(snapshot["read_only"], True)
 
     def test_account_report_is_read_only_and_shows_position_details(self):
