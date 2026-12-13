@@ -171,12 +171,31 @@ def fetch_open_orders(symbol, **auth):
     return _as_list(payload, "open orders")
 
 
+def fetch_open_algo_orders(symbol, stop_category, **auth):
+    """Fetch active v2 plan/TP-SL orders; categories are queried separately."""
+    if stop_category not in {"STOP", "STOP_PROFIT_LOSS"}:
+        raise ValueError("Unsupported Toobit algo stopCategory")
+    payload = signed_get(
+        "/api/v2/futures/open-algo-orders",
+        [
+            ("symbol", symbol),
+            ("stopCategory", stop_category),
+            ("limit", 100),
+            ("category", "USDT"),
+        ],
+        **auth,
+    )
+    return _as_list(payload, f"open algo orders ({stop_category})")
+
+
 def fetch_account_snapshot(symbol, **auth):
-    """Read balance, current positions and leverage mode; no state is mutated."""
+    """Read balance, current positions, leverage and all documented open-order families."""
     balance_rows = fetch_futures_balance(**auth)
     positions = fetch_positions(symbol, **auth)
     leverage_rows = fetch_account_leverage(symbol, **auth)
     open_order_rows = fetch_open_orders(symbol, **auth)
+    plan_order_rows = fetch_open_algo_orders(symbol, "STOP", **auth)
+    tp_sl_order_rows = fetch_open_algo_orders(symbol, "STOP_PROFIT_LOSS", **auth)
 
     usdt_balance = next(
         (row for row in balance_rows
@@ -200,15 +219,49 @@ def fetch_account_snapshot(symbol, **auth):
             continue
         current_positions.append(row)
 
+    regular_orders = [
+        dict(row) for row in open_order_rows
+        if isinstance(row, dict) and str(row.get("symbol", "")).upper() == symbol.upper()
+    ]
+    algo_orders = []
+    for category, rows in (
+        ("STOP", plan_order_rows),
+        ("STOP_PROFIT_LOSS", tp_sl_order_rows),
+    ):
+        for row in rows:
+            if not isinstance(row, dict) or str(row.get("symbol", "")).upper() != symbol.upper():
+                continue
+            normalized = dict(row)
+            normalized["source"] = "V2_ALGO"
+            normalized["stopCategory"] = category
+            algo_orders.append(normalized)
+
+    # v1 openOrders and v2 open-algo-orders may report the same algo ID.
+    # Keep one copy by exchange order ID, preferring the richer v2 row.
+    by_order_id = {}
+    unidentified = []
+    for row in regular_orders:
+        order_id = str(row.get("orderId") or "")
+        if order_id:
+            by_order_id[order_id] = row
+        else:
+            unidentified.append(row)
+    for row in algo_orders:
+        order_id = str(row.get("orderId") or "")
+        if order_id:
+            by_order_id[order_id] = row
+        else:
+            unidentified.append(row)
+    combined_orders = list(by_order_id.values()) + unidentified
+
     return {
         "symbol": symbol,
         "balance": usdt_balance,
         "leverage": symbol_leverage,
         "positions": current_positions,
-        "open_orders": [
-            row for row in open_order_rows
-            if isinstance(row, dict) and str(row.get("symbol", "")).upper() == symbol.upper()
-        ],
+        "open_orders": combined_orders,
+        "regular_open_orders": regular_orders,
+        "algo_open_orders": algo_orders,
         "read_only": True,
     }
 
@@ -261,9 +314,16 @@ def format_account_snapshot(snapshot):
     if not open_orders:
         lines.append("سفارش باز یا شرطیِ فعالی برای این قرارداد گزارش نشده است.")
     for order in open_orders[:8]:
+        source_label = (
+            "شرطی/TP-SL" if order.get("source") == "V2_ALGO"
+            else "سفارش باز"
+        )
+        trigger = order.get("stopPrice")
+        trigger_text = f" | قیمت ماشه {trigger}" if trigger not in (None, "", "0") else ""
         lines.append(
-            f"• سفارش {order.get('type', 'نامشخص')} | {order.get('side', 'نامشخص')} | "
-            f"وضعیت {order.get('status', 'نامشخص')} | شناسه {order.get('orderId', 'نامشخص')}"
+            f"• {source_label}: {order.get('type', 'نامشخص')} | "
+            f"{order.get('side', 'نامشخص')} | وضعیت {order.get('status', 'نامشخص')} | "
+            f"شناسه {order.get('orderId', 'نامشخص')}{trigger_text}"
         )
     for row in positions:
         lines.extend([
