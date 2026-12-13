@@ -33,7 +33,7 @@ jobs:
 
       - name: Compile bot and research module
         run: |
-          python -m py_compile bot.py market_intelligence.py cross_market.py
+          python -m py_compile bot.py market_intelligence.py cross_market.py risk_management.py
 
       - name: Run market intelligence tests
         run: |
