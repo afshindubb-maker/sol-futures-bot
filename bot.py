@@ -4822,9 +4822,10 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "۴) ℹ️ راهنما: همین بخش\n"
         "۵) 🤖 دستیار هوشمند AI: پرسش‌وپاسخ با زمینه تحلیل و اخبار ربات\n"
         "۶) 🔐 وضعیت حساب: موجودی، موقعیت‌ها و اهرم فعلی (فقط‌خواندنی و محدود به کاربر مجاز)\n"
-        "۷) 🧪 پیش‌نمایش سفارش: محاسبه اندازه موقعیت و حدضرر/اهداف، بدون ارسال سفارش واقعی\n\n"
+        "۷) 🧪 پیش‌نمایش سفارش: محاسبه اندازه موقعیت و حدضرر/اهداف، بدون ارسال سفارش واقعی\n"
+        "۸) 🔎 بررسی سفارش شرطی: مشاهده مقدار اجرای واقعی و موقعیت باقی‌مانده (فقط‌خواندنی)\n"
         "برای خروج از AI یا بازگشت به پنل‌ها، 🏠 منوی اصلی را بزن.\n"
-        "منوی فرمان تلگرام: /menu ، /ai ، /account ، /preflight ، /news ، /price ، /analyze ، /history\n"
+        "منوی فرمان تلگرام: /menu ، /ai ، /account ، /preflight ، /order_check ، /news ، /price ، /analyze ، /history\n"
         "خلاصه گزارش فیلترها: /diagnostics_summary | فایل: /diagnostics_csv\n"
         "خلاصه آزمون فرضی موج‌ها: /shadow_summary | فایل: /shadow_csv\n"
         "داده پژوهشی هوشمندی بازار: /market_intel_csv\n"
@@ -4880,6 +4881,7 @@ def validate_handlers():
         "help_command": help_command,
         "account_command": account_command,
         "paper_preflight_command": paper_preflight_command,
+        "order_check_command": order_check_command,
         "openmarket_test": openmarket_test,
         "openmarket_oi_test": openmarket_oi_test,
         "openmarket_cvd_test": openmarket_cvd_test,
@@ -4923,6 +4925,7 @@ def main():
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("account", account_command))
     app.add_handler(CommandHandler("preflight", paper_preflight_command))
+    app.add_handler(CommandHandler("order_check", order_check_command))
     app.add_handler(CommandHandler("openmarket_test", openmarket_test))
     app.add_handler(CommandHandler("openmarket_oi_test", openmarket_oi_test))
     app.add_handler(CommandHandler("openmarket_cvd_test", openmarket_cvd_test))
