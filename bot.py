@@ -40,6 +40,11 @@ from telegram.error import InvalidToken
 from market_intelligence import append_market_intelligence_csv, build_market_intelligence, format_market_intelligence
 from cross_market import format_bitcoin_context, summarize_bitcoin_context
 from risk_management import format_leverage_plan, parse_risk_limits, recommend_leverage
+from toobit_account import (
+    ToobitAccountError,
+    fetch_account_snapshot,
+    format_account_snapshot,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -342,11 +347,12 @@ MAIN_MENU = ReplyKeyboardMarkup(
         ["📊 تحلیل بازار SOL"],
         ["💰 قیمت لحظه‌ای", "📜 پنج تحلیل آخر"],
         ["ℹ️ راهنما", "🤖 دستیار هوشمند AI"],
+        ["🔐 وضعیت حساب"],
         ["🏠 منوی اصلی"],
     ],
     resize_keyboard=True,
     is_persistent=True,
-    input_field_placeholder="از پنج پنل انتخاب کن یا سؤال بپرس...",
+    input_field_placeholder="از پنل‌ها انتخاب کن یا سؤال بپرس...",
 )
 
 
@@ -3559,7 +3565,7 @@ async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["ai_mode"] = False
     register_chat(update.effective_chat.id)
     await update.message.reply_text(
-        "🏠 منوی اصلی ربات SOL\nاز پنج پنل زیر انتخاب کن.",
+        "🏠 منوی اصلی ربات SOL\nاز پنل‌های زیر انتخاب کن.",
         reply_markup=MAIN_MENU,
     )
 
@@ -3568,6 +3574,7 @@ async def configure_telegram_menu(application: Application):
     commands = [
         BotCommand("menu", "نمایش پنج پنل اصلی"),
         BotCommand("ai", "گفت‌وگو با دستیار هوشمند"),
+        BotCommand("account", "وضعیت فقط‌خواندنی حساب فیوچرز"),
         BotCommand("news", "اخبار مهم بازار در ۷۲ ساعت اخیر"),
         BotCommand("start", "شروع و نمایش منو"),
         BotCommand("price", "قیمت لحظه‌ای SOL"),
@@ -3591,10 +3598,59 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     register_chat(update.effective_chat.id)
     await update.message.reply_text(
         "سلام! ربات تحلیل فیوچرز SOL فعال است.\n\n"
-        "از پنج پنل زیر برای استفاده از ربات انتخاب کن.\n"
+        "از پنل‌های زیر برای استفاده از ربات انتخاب کن.\n"
         "دکمه منوی تلگرام و دکمه 🏠 منوی اصلی همیشه برای بازگشت در دسترس‌اند.",
         reply_markup=MAIN_MENU,
     )
+
+
+def _account_user_is_allowed(update):
+    """Allow account data only in private chats for explicitly listed user IDs."""
+    chat = update.effective_chat
+    user = update.effective_user
+    if chat is None or user is None or getattr(chat, "type", None) != "private":
+        return False
+    raw_ids = os.getenv("ACCOUNT_ALLOWED_USER_IDS", "")
+    allowed = set()
+    for part in raw_ids.split(","):
+        try:
+            if part.strip():
+                allowed.add(int(part.strip()))
+        except ValueError:
+            continue
+    return bool(allowed) and int(user.id) in allowed
+
+
+async def account_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Display private account details using read-only USER_DATA calls only."""
+    if not _account_user_is_allowed(update):
+        await update.message.reply_text(
+            "⛔ دسترسی به اطلاعات حساب برای این کاربر فعال نیست. "
+            "شناسه کاربر باید در ACCOUNT_ALLOWED_USER_IDS سرویس آزمایشی مجاز شده باشد."
+        )
+        return
+
+    if not os.getenv("TOOBIT_API_KEY", "").strip() or not os.getenv("TOOBIT_API_SECRET", "").strip():
+        await update.message.reply_text(
+            "کلیدهای فقط‌خواندنی Toobit هنوز در Environment سرویس آزمایشی ثبت نشده‌اند. "
+            "کلید را در چت نفرست."
+        )
+        return
+
+    waiting = await update.message.reply_text("🔐 در حال دریافت امن اطلاعات حساب فیوچرز ...")
+    try:
+        snapshot = await asyncio.to_thread(fetch_account_snapshot, TOOBIT_SYMBOL)
+        report = format_account_snapshot(snapshot)
+        await waiting.edit_text(report)
+    except ToobitAccountError as error:
+        logger.warning("toobit_account_read_failed error_type=%s", type(error).__name__)
+        await waiting.edit_text(
+            "دریافت اطلاعات حساب ناموفق بود. دسترسی USER_DATA، کلیدها و محدودیت IP را بررسی کن.\n"
+            f"جزئیات امن: {error}"
+        )
+    except Exception as error:
+        logger.exception("toobit_account_unexpected_error error_type=%s", type(error).__name__)
+        await waiting.edit_text("خطای غیرمنتظره در خواندن حساب رخ داد؛ Logs را بررسی کن.")
 
 
 async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4630,9 +4686,10 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "۲) 💰 قیمت لحظه‌ای: دریافت قیمت SOL از Toobit\n"
         "۳) 📜 پنج تحلیل آخر: نمایش تاریخچه تحلیل‌ها\n"
         "۴) ℹ️ راهنما: همین بخش\n"
-        "۵) 🤖 دستیار هوشمند AI: پرسش‌وپاسخ با زمینه تحلیل و اخبار ربات\n\n"
+        "۵) 🤖 دستیار هوشمند AI: پرسش‌وپاسخ با زمینه تحلیل و اخبار ربات\n"
+        "۶) 🔐 وضعیت حساب: موجودی، موقعیت‌ها و اهرم فعلی (فقط‌خواندنی و محدود به کاربر مجاز)\n\n"
         "برای خروج از AI یا بازگشت به پنل‌ها، 🏠 منوی اصلی را بزن.\n"
-        "منوی فرمان تلگرام: /menu ، /ai ، /news ، /price ، /analyze ، /history\n"
+        "منوی فرمان تلگرام: /menu ، /ai ، /account ، /news ، /price ، /analyze ، /history\n"
         "خلاصه گزارش فیلترها: /diagnostics_summary | فایل: /diagnostics_csv\n"
         "خلاصه آزمون فرضی موج‌ها: /shadow_summary | فایل: /shadow_csv\n"
         "داده پژوهشی هوشمندی بازار: /market_intel_csv\n"
@@ -4661,6 +4718,9 @@ async def menu_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await help_command(update, context)
     elif text == "🤖 دستیار هوشمند AI":
         await ai_panel(update, context)
+    elif text == "🔐 وضعیت حساب":
+        context.user_data["ai_mode"] = False
+        await account_command(update, context)
     elif context.user_data.get("ai_mode"):
         await ai_message(update, context)
     else:
@@ -4680,6 +4740,7 @@ def validate_handlers():
         "analyze": analyze,
         "history": history,
         "help_command": help_command,
+        "account_command": account_command,
         "openmarket_test": openmarket_test,
         "openmarket_oi_test": openmarket_oi_test,
         "openmarket_cvd_test": openmarket_cvd_test,
@@ -4721,6 +4782,7 @@ def main():
     app.add_handler(CommandHandler("analyze", analyze))
     app.add_handler(CommandHandler("history", history))
     app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("account", account_command))
     app.add_handler(CommandHandler("openmarket_test", openmarket_test))
     app.add_handler(CommandHandler("openmarket_oi_test", openmarket_oi_test))
     app.add_handler(CommandHandler("openmarket_cvd_test", openmarket_cvd_test))
