@@ -260,6 +260,10 @@ SHADOW_FIELDS = [
     "cvd_available", "cvd_net_delta_pct", "cvd_direction",
     "long_cvd_ok", "short_cvd_ok",
     "confirmation_available", "long_confirmation", "short_confirmation",
+    "btc_bias", "btc_trend_5m", "btc_trend_15m", "btc_trend_1h",
+    "btc_sol_alignment", "sol_btc_correlation_6h",
+    "btc_oi_change_pct", "btc_oi_interval_bias",
+    "btc_cvd_net_delta_pct", "btc_cvd_direction",
     "exit_15m_price", "exit_15m_time_utc", "return_15m_pct", "outcome_15m",
     "mfe_15m_pct", "mae_15m_pct", "return_15m_net_pct", "outcome_15m_net",
     "exit_30m_price", "exit_30m_time_utc", "return_30m_pct", "outcome_30m",
@@ -1870,6 +1874,9 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
     sample_id = f"{TOOBIT_SYMBOL}:{direction}:{int(candle_open_ms)}"
     oi_pct = data.get("oi_change_sol_pct", "")
     cvd_pct = data.get("cvd_net_delta_pct", "")
+    btc_context = data.get("btc_context") if isinstance(data.get("btc_context"), dict) else {}
+    btc_oi = btc_context.get("oi") if isinstance(btc_context.get("oi"), dict) else {}
+    btc_cvd = btc_context.get("cvd") if isinstance(btc_context.get("cvd"), dict) else {}
     return {
         "sample_id": sample_id,
         "recorded_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1909,6 +1916,16 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
         "confirmation_available": data.get("confirmation_available", ""),
         "long_confirmation": data.get("long_confirmation", ""),
         "short_confirmation": data.get("short_confirmation", ""),
+        "btc_bias": btc_context.get("bias", ""),
+        "btc_trend_5m": btc_context.get("trend_5m", ""),
+        "btc_trend_15m": btc_context.get("trend_15m", ""),
+        "btc_trend_1h": btc_context.get("trend_1h", ""),
+        "btc_sol_alignment": btc_context.get("sol_alignment", ""),
+        "sol_btc_correlation_6h": btc_context.get("sol_btc_correlation_6h", ""),
+        "btc_oi_change_pct": btc_oi.get("change_pct", ""),
+        "btc_oi_interval_bias": btc_oi.get("interval_bias", ""),
+        "btc_cvd_net_delta_pct": btc_cvd.get("net_delta_pct", ""),
+        "btc_cvd_direction": btc_cvd.get("direction", ""),
         "exit_15m_price": "", "exit_15m_time_utc": "",
         "return_15m_pct": "", "outcome_15m": "",
         "mfe_15m_pct": "", "mae_15m_pct": "",
@@ -3069,6 +3086,7 @@ def analyze_market():
         btc_cvd=btc_cvd_data,
     )
     result["btc_context"] = btc_context
+    result["btc_market_context"] = btc_context
     logger.info(
         "bitcoin_context status=%s bias=%s alignment=%s corr_6h=%s oi=%s cvd=%s",
         btc_context.get("status"),
@@ -3164,6 +3182,7 @@ def analyze_market():
                     "cvd_net_delta_pct", "cvd_direction", "long_confirmation",
                     "short_confirmation", "news_fresh", "news_bias",
                     "news_verified_bias", "news_highest_severity",
+                    "btc_market_context",
                 ) if key in result
             },
         )
@@ -3261,6 +3280,7 @@ def _build_ai_context():
             "long_confirmation", "short_confirmation", "news_bias",
             "news_alignment", "news_alignment_label", "news_verified_bias",
             "news_highest_severity", "news_block_entry", "news_block_reason",
+            "btc_context",
         )
         safe_analysis = {key: analysis.get(key) for key in safe_keys if key in analysis}
     compact_news = [
@@ -3521,7 +3541,7 @@ async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
     register_chat(update.effective_chat.id)
-    await update.message.reply_text("در حال بررسی بازار SOL ...")
+    await update.message.reply_text("در حال بررسی بازار SOL و بیت‌کوین ...")
     try:
         data = await asyncio.to_thread(analyze_market)
         position_text = {
@@ -3586,6 +3606,7 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "alignment_label": data.get("news_alignment_label", "در حال ارزیابی"),
             "items": data.get("news_items", []),
         }, max_items=3)
+        message += format_bitcoin_context(data.get("btc_context"))
         message += "━━━━━━━━━━━━━━\n"
 
         message += (
@@ -3907,6 +3928,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                         "items": data.get("news_items", []),
                     }, max_items=1)
                     message = message + "\n\n" + compact_news
+                    message += "\n\n" + format_bitcoin_context(data.get("btc_context"))
                     intelligence = data.get("market_intelligence") or {}
                     consistency = intelligence.get("signal_consistency", {}).get("status")
                     flow = intelligence.get("order_flow", {})
