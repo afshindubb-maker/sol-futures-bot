@@ -188,6 +188,192 @@ def fetch_open_algo_orders(symbol, stop_category, **auth):
     return _as_list(payload, f"open algo orders ({stop_category})")
 
 
+def _as_dict(payload, label):
+    payload = _unwrap(payload)
+    if isinstance(payload, dict):
+        return payload
+    raise ToobitAccountError(f"Unexpected {label} response shape")
+
+
+def fetch_regular_order(order_id=None, orig_client_order_id=None,
+                        order_type=None, **auth):
+    """Read one regular/triggered execution order; supports LIMIT or STOP."""
+    if bool(order_id) == bool(orig_client_order_id):
+        raise ValueError("Provide exactly one order_id or orig_client_order_id")
+    if order_type not in {None, "LIMIT", "STOP"}:
+        raise ValueError("Unsupported regular order type")
+
+    params = []
+    if order_id is not None:
+        params.append(("orderId", str(order_id)))
+    else:
+        params.append(("origClientOrderId", str(orig_client_order_id)))
+    if order_type is not None:
+        params.append(("type", order_type))
+    params.append(("category", "USDT"))
+    payload = signed_get("/api/v1/futures/order", params, **auth)
+    return _as_dict(payload, "regular order")
+
+
+def fetch_algo_order_detail(order_id=None, orig_client_order_id=None, **auth):
+    """Read one v2 plan/TP-SL order by exchange or client order ID."""
+    if bool(order_id) == bool(orig_client_order_id):
+        raise ValueError("Provide exactly one order_id or orig_client_order_id")
+    params = []
+    if order_id is not None:
+        params.append(("orderId", str(order_id)))
+    else:
+        params.append(("origClientOrderId", str(orig_client_order_id)))
+    params.append(("category", "USDT"))
+    payload = signed_get("/api/v2/futures/algo-order", params, **auth)
+    return _as_dict(payload, "algo order")
+
+
+def fetch_trigger_execution_details(symbol, algo_order_id, **auth):
+    """Trace a triggered algo order to its actual execution and remaining position.
+
+    This is read-only. An algo status of ORDER_FILLED means its trigger fired;
+    the regular execution order's executedQty determines what actually filled.
+    """
+    if not str(algo_order_id).strip():
+        raise ValueError("algo_order_id is required")
+
+    algo = fetch_algo_order_detail(order_id=algo_order_id, **auth)
+    if str(algo.get("symbol", "")).upper() != str(symbol).upper():
+        raise ToobitAccountError("Algo order symbol does not match the requested contract")
+
+    legacy = fetch_regular_order(
+        order_id=algo_order_id,
+        order_type="STOP",
+        **auth,
+    )
+    if str(legacy.get("symbol", "")).upper() != str(symbol).upper():
+        raise ToobitAccountError("Legacy algo lookup returned a different contract")
+
+    executed_order_id = str(legacy.get("executedOrderId") or "0")
+    if executed_order_id in {"", "0"}:
+        algo_status = str(algo.get("status", legacy.get("status", "UNKNOWN"))).upper()
+        status = (
+            "ALGO_STILL_ACTIVE" if algo_status == "ORDER_NEW"
+            else "TRIGGERED_WITHOUT_EXECUTION_ID" if algo_status == "ORDER_FILLED"
+            else "NO_EXECUTION_ID"
+        )
+        return {
+            "status": status,
+            "symbol": symbol,
+            "algo_order": algo,
+            "legacy_algo_lookup": legacy,
+            "read_only": True,
+        }
+
+    execution = fetch_regular_order(
+        order_id=executed_order_id,
+        order_type="LIMIT",
+        **auth,
+    )
+    if str(execution.get("symbol", "")).upper() != str(symbol).upper():
+        raise ToobitAccountError("Execution order symbol does not match the requested contract")
+
+    position_side = str(algo.get("positionSide") or "").upper()
+    positions = fetch_positions(symbol, **auth)
+    remaining = []
+    for row in positions:
+        if not isinstance(row, dict):
+            continue
+        row_side = str(row.get("side") or row.get("positionSide") or "").upper()
+        quantity = _safe_number(row.get("position"))
+        if (
+            str(row.get("symbol", "")).upper() == str(symbol).upper()
+            and (not position_side or row_side == position_side)
+            and quantity is not None and quantity != 0
+        ):
+            remaining.append(row)
+
+    return {
+        "status": "EXECUTION_ORDER_FOUND",
+        "symbol": symbol,
+        "algo_order": algo,
+        "legacy_algo_lookup": legacy,
+        "executed_order_id": executed_order_id,
+        "execution_order": execution,
+        "remaining_positions": remaining,
+        "read_only": True,
+        "execution_complete": (
+            str(execution.get("status", "")).upper() == "FILLED"
+            and _safe_number(execution.get("executedQty")) is not None
+            and _safe_number(execution.get("origQty")) is not None
+            and _safe_number(execution.get("executedQty"))
+                >= _safe_number(execution.get("origQty"))
+        ),
+    }
+
+
+def format_trigger_execution_report(result):
+    """Format the actual executed quantity, never infer fills from trigger status."""
+    if not isinstance(result, dict) or result.get("read_only") is not True:
+        return "🔎 بررسی سفارش: داده معتبر دریافت نشد."
+
+    status = result.get("status")
+    if status == "ALGO_STILL_ACTIVE":
+        order = result.get("algo_order") or {}
+        return (
+            "🔎 وضعیت سفارش شرطی Toobit\n"
+            f"وضعیت: هنوز فعال است ({order.get('status', 'ORDER_NEW')})\n"
+            f"قیمت ماشه: {order.get('stopPrice', 'نامشخص')}\n"
+            "هنوز شناسه اجرای واقعی ثبت نشده است؛ هیچ اقدامی انجام نشده."
+        )
+    if status == "TRIGGERED_WITHOUT_EXECUTION_ID":
+        return (
+            "⚠️ سفارش شرطی ماشه را فعال کرده، اما شناسه اجرای واقعی هنوز در پاسخ قابل‌خواندن نیست.\n"
+            "این به معنی بسته‌شدن کامل موقعیت نیست؛ بررسی دوباره لازم است."
+        )
+    if status == "NO_EXECUTION_ID":
+        order = result.get("algo_order") or {}
+        return (
+            "🔎 سفارش شرطی شناسه اجرای واقعی ندارد.\n"
+            f"وضعیت ثبت‌شده: {order.get('status', 'نامشخص')}\n"
+            "بدون شناسه اجرا، مقدار بسته‌شدن قابل تأیید نیست."
+        )
+    if status != "EXECUTION_ORDER_FOUND":
+        return "🔎 بررسی سفارش کامل نشد؛ وضعیت حساب و شناسه سفارش را دوباره بررسی کن."
+
+    algo = result.get("algo_order") or {}
+    execution = result.get("execution_order") or {}
+    orig_qty = _safe_number(execution.get("origQty"))
+    executed_qty = _safe_number(execution.get("executedQty"))
+    avg_price = _safe_number(execution.get("avgPrice"))
+    execution_status = str(execution.get("status", "UNKNOWN")).upper()
+    remaining = result.get("remaining_positions") or []
+
+    lines = [
+        "🔎 گزارش اجرای واقعی سفارش شرطی Toobit",
+        f"قرارداد: {result.get('symbol', 'نامشخص')} | جهت موقعیت: {algo.get('positionSide', 'نامشخص')}",
+        f"وضعیت ماشه: {algo.get('status', 'نامشخص')}",
+        f"وضعیت سفارش اجرایی: {execution_status}",
+        f"مقدار کل سفارش اجرایی: {_fmt(execution.get('origQty'), 6)} قرارداد",
+        f"مقدار واقعاً اجراشده: {_fmt(execution.get('executedQty'), 6)} قرارداد",
+        f"میانگین قیمت اجرای واقعی: {_fmt(execution.get('avgPrice'), 4)}",
+    ]
+    if orig_qty is not None and executed_qty is not None and executed_qty < orig_qty:
+        lines.append("⚠️ اجرای سفارش کامل نشده است؛ مقدار اجراشده از مقدار کل کمتر است.")
+    elif result.get("execution_complete"):
+        lines.append("✅ سفارش اجرایی طبق وضعیت و executedQty کامل شده است.")
+    else:
+        lines.append("⚠️ تکمیل کامل سفارش از داده فعلی قابل تأیید نیست.")
+    if remaining:
+        for position in remaining:
+            lines.append(
+                f"موقعیت باقی‌مانده {position.get('side', position.get('positionSide', 'نامشخص'))}: "
+                f"{_fmt(position.get('position'), 6)} قرارداد"
+            )
+    else:
+        lines.append("برای این سمت، موقعیت بازی در پاسخ فعلی گزارش نشده است.")
+    lines.append(
+        "این گزارش فقط‌خواندنی است؛ وضعیت ORDER_FILLED به‌تنهایی به معنی اجرای کامل نیست."
+    )
+    return "\\n".join(lines)
+
+
 def fetch_account_snapshot(symbol, **auth):
     """Read balance, current positions, leverage and all documented open-order families."""
     balance_rows = fetch_futures_balance(**auth)
