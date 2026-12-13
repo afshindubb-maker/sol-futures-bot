@@ -38,6 +38,7 @@ from telegram.ext import (
 from telegram.error import InvalidToken
 
 from market_intelligence import append_market_intelligence_csv, build_market_intelligence, format_market_intelligence
+from cross_market import format_bitcoin_context, summarize_bitcoin_context
 
 
 # ---------------------------------------------------------------------------
@@ -188,9 +189,11 @@ LATEST_ANALYSIS_LOCK = threading.Lock()
 
 TOOBIT_BASE = "https://api.toobit.com"
 TOOBIT_SYMBOL = "SOL-SWAP-USDT"
+TOOBIT_BTC_SYMBOL = "BTC-SWAP-USDT"
 OPENMARKET_BASE = "https://api.openmarket.xyz"
 OPENMARKET_EXCHANGE = "BINANCE_FUTURES"
 OPENMARKET_SYMBOL = "SOLUSDT"
+OPENMARKET_BTC_SYMBOL = "BTCUSDT"
 OPENMARKET_INTERVAL = "FIVE_MINUTES"
 OPENMARKET_INTERVAL_SECONDS = 300
 
@@ -292,10 +295,12 @@ STATE_LOCK = threading.RLock()
 # OpenMarket data is anchored to completed 5-minute buckets. A successful
 # response is reused only while that exact one-hour window remains current.
 # Separate locks provide single-flight fetching for OI and CVD independently.
-OPENMARKET_CACHE = {"oi": None, "cvd": None}
+OPENMARKET_CACHE = {"oi": None, "cvd": None, "oi_btcusdt": None, "cvd_btcusdt": None}
 OPENMARKET_CACHE_LOCKS = {
     "oi": threading.Lock(),
     "cvd": threading.Lock(),
+    "oi_btcusdt": threading.Lock(),
+    "cvd_btcusdt": threading.Lock(),
 }
 
 INTERVAL_MS = {
@@ -636,7 +641,7 @@ def save_diagnostics(data):
 # ---------------------------------------------------------------------------
 # Toobit market data
 # ---------------------------------------------------------------------------
-def get_candles(interval):
+def get_candles(interval, symbol=TOOBIT_SYMBOL):
     """Fetch candles and retain only fully closed intervals."""
     if interval not in INTERVAL_MS:
         raise ValueError(f"تایم‌فریم پشتیبانی‌نشده: {interval}")
@@ -647,7 +652,7 @@ def get_candles(interval):
     data = request_json(
         TOOBIT_BASE + "/quote/v1/klines",
         params={
-            "symbol": TOOBIT_SYMBOL,
+            "symbol": symbol,
             "interval": interval,
             "startTime": start_time,
             "endTime": end_time,
@@ -694,10 +699,10 @@ def get_candles(interval):
     return frame.tail(150).copy().reset_index(drop=True)
 
 
-def get_market_price():
+def get_market_price(symbol=TOOBIT_SYMBOL):
     ticker = request_json(
         TOOBIT_BASE + "/quote/v1/contract/ticker/price",
-        params={"symbol": TOOBIT_SYMBOL},
+        params={"symbol": symbol},
         timeout=15,
         max_attempts=3,
     )
@@ -1032,7 +1037,7 @@ async def openmarket_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------------------------------------------------------------------------
 # OpenMarket Open Interest: raw SOL and USD-normalized values
 # ---------------------------------------------------------------------------
-def _fetch_openmarket_open_interest():
+def _fetch_openmarket_open_interest(raw_symbol=OPENMARKET_SYMBOL):
     headers = _openmarket_headers()
     now_seconds = int(time.time())
     end_seconds = (
@@ -1043,7 +1048,7 @@ def _fetch_openmarket_open_interest():
     base_params = {
         "type": "OPEN_INTEREST_AGG",
         "exchange": OPENMARKET_EXCHANGE,
-        "rawSymbol": OPENMARKET_SYMBOL,
+        "rawSymbol": raw_symbol,
         "interval": OPENMARKET_INTERVAL,
         "from": from_seconds,
         "period": 3600,
@@ -1075,7 +1080,7 @@ def _fetch_openmarket_open_interest():
                 continue
             if (
                 market.get("exchange") != OPENMARKET_EXCHANGE
-                or market.get("rawSymbol") != OPENMARKET_SYMBOL
+                or market.get("rawSymbol") != raw_symbol
             ):
                 continue
 
@@ -1183,7 +1188,7 @@ def _fetch_openmarket_open_interest():
         interval_bias = "MIXED"
 
     return {
-        "symbol": OPENMARKET_SYMBOL,
+        "symbol": raw_symbol,
         "exchange": OPENMARKET_EXCHANGE,
         "interval": OPENMARKET_INTERVAL,
         "start_oi_sol": raw_start,
@@ -1266,9 +1271,12 @@ def _get_openmarket_cached(cache_name, fetch_function, force_refresh=False):
         return result
 
 
-def get_openmarket_open_interest(force_refresh=False):
+def get_openmarket_open_interest(force_refresh=False, raw_symbol=OPENMARKET_SYMBOL):
+    cache_name = "oi" if raw_symbol == OPENMARKET_SYMBOL else "oi_" + raw_symbol.lower()
     return _get_openmarket_cached(
-        "oi", _fetch_openmarket_open_interest, force_refresh=force_refresh
+        cache_name,
+        lambda: _fetch_openmarket_open_interest(raw_symbol),
+        force_refresh=force_refresh,
     )
 
 
@@ -1353,7 +1361,7 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
 # ---------------------------------------------------------------------------
 # OpenMarket trade-side volume: one-hour net delta (CVD-style measure)
 # ---------------------------------------------------------------------------
-def _fetch_openmarket_cvd():
+def _fetch_openmarket_cvd(raw_symbol=OPENMARKET_SYMBOL):
     headers = _openmarket_headers()
     end_seconds = (int(time.time()) // 300) * 300
     from_seconds = end_seconds - 3600
@@ -1477,9 +1485,12 @@ def _fetch_openmarket_cvd():
     }
 
 
-def get_openmarket_cvd(force_refresh=False):
+def get_openmarket_cvd(force_refresh=False, raw_symbol=OPENMARKET_SYMBOL):
+    cache_name = "cvd" if raw_symbol == OPENMARKET_SYMBOL else "cvd_" + raw_symbol.lower()
     return _get_openmarket_cached(
-        "cvd", _fetch_openmarket_cvd, force_refresh=force_refresh
+        cache_name,
+        lambda: _fetch_openmarket_cvd(raw_symbol),
+        force_refresh=force_refresh,
     )
 
 
