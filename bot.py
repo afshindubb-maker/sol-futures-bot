@@ -3672,6 +3672,48 @@ async def account_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await waiting.edit_text("خطای غیرمنتظره در خواندن حساب رخ داد؛ Logs را بررسی کن.")
 
 
+async def order_check_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Trace one Toobit conditional order to its actual filled order using GET only."""
+    if not _account_user_is_allowed(update):
+        await update.message.reply_text(
+            "⛔ بررسی سفارش فقط برای کاربر مجاز و در گفت‌وگوی خصوصی فعال است."
+        )
+        return
+    if not os.getenv("TOOBIT_API_KEY", "").strip() or not os.getenv("TOOBIT_API_SECRET", "").strip():
+        await update.message.reply_text(
+            "کلیدهای فقط‌خواندنی Toobit در Environment سرویس آزمایشی تنظیم نشده‌اند. "
+            "کلید را در چت نفرست."
+        )
+        return
+    args = getattr(context, "args", []) or []
+    if len(args) != 1 or not re.fullmatch(r"[0-9]{1,24}", str(args[0]).strip()):
+        await update.message.reply_text(
+            "شناسه عددی یک سفارش شرطی را بده.\n"
+            "نمونه: /order_check 2124136467689135001\n"
+            "این فرمان فقط وضعیت را می‌خواند و سفارش ایجاد یا تغییر نمی‌دهد."
+        )
+        return
+
+    order_id = str(args[0]).strip()
+    waiting = await update.message.reply_text(
+        "🔎 در حال تطبیق سفارش شرطی با اجرای واقعی و موقعیت باقی‌مانده ..."
+    )
+    try:
+        result = await asyncio.to_thread(
+            fetch_trigger_execution_details, TOOBIT_SYMBOL, order_id
+        )
+        await waiting.edit_text(format_trigger_execution_report(result))
+    except ToobitAccountError as error:
+        logger.warning("toobit_order_check_failed error_type=%s", type(error).__name__)
+        await waiting.edit_text(
+            "خواندن وضعیت سفارش ناموفق بود. شناسه، مجوز USER_DATA و کلید فقط‌خواندنی را بررسی کن.\n"
+            f"جزئیات امن: {error}"
+        )
+    except Exception as error:
+        logger.exception("toobit_order_check_unexpected_error error_type=%s", type(error).__name__)
+        await waiting.edit_text("خطا در بررسی سفارش رخ داد؛ هیچ سفارشی ارسال یا تغییر داده نشده است.")
+
+
 async def paper_preflight_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Build and persist a paper-only order preview; never submit an exchange order."""
     if not _account_user_is_allowed(update):
