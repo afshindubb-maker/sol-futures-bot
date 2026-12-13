@@ -3572,7 +3572,7 @@ async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def configure_telegram_menu(application: Application):
     commands = [
-        BotCommand("menu", "نمایش پنج پنل اصلی"),
+        BotCommand("menu", "نمایش پنل‌های اصلی"),
         BotCommand("ai", "گفت‌وگو با دستیار هوشمند"),
         BotCommand("account", "وضعیت فقط‌خواندنی حساب فیوچرز"),
         BotCommand("news", "اخبار مهم بازار در ۷۲ ساعت اخیر"),
@@ -4725,7 +4725,7 @@ async def menu_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await ai_message(update, context)
     else:
         await update.message.reply_text(
-            "از پنج پنل منو استفاده کن. برای پرسیدن سؤال، پنل 🤖 دستیار هوشمند AI را باز کن.",
+            "از پنل‌های منو استفاده کن. برای پرسیدن سؤال، پنل 🤖 دستیار هوشمند AI را باز کن.",
             reply_markup=MAIN_MENU,
         )
 
