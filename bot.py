@@ -3621,6 +3621,22 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def myid_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show the caller's Telegram numeric ID only inside a private chat."""
+    chat = update.effective_chat
+    user = update.effective_user
+    if chat is None or user is None or getattr(chat, "type", None) != "private":
+        await update.message.reply_text(
+            "برای حفظ حریم خصوصی، شناسه کاربری فقط در گفت‌وگوی خصوصی نمایش داده می‌شود."
+        )
+        return
+    await update.message.reply_text(
+        f"شناسه عددی تلگرام شما: {int(user.id)}\n"
+        "این عدد را در ACCOUNT_ALLOWED_USER_IDS سرویس آزمایشی قرار بده؛ "
+        "آن را به‌عنوان رمز یا کلید API در نظر نگیر."
+    )
+
+
 def _account_user_is_allowed(update):
     """Allow account data only in private chats for explicitly listed user IDs."""
     chat = update.effective_chat
@@ -4825,7 +4841,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "۷) 🧪 پیش‌نمایش سفارش: محاسبه اندازه موقعیت و حدضرر/اهداف، بدون ارسال سفارش واقعی\n"
         "۸) 🔎 بررسی سفارش شرطی: مشاهده مقدار اجرای واقعی و موقعیت باقی‌مانده (فقط‌خواندنی)\n"
         "برای خروج از AI یا بازگشت به پنل‌ها، 🏠 منوی اصلی را بزن.\n"
-        "منوی فرمان تلگرام: /menu ، /ai ، /account ، /preflight ، /order_check ، /news ، /price ، /analyze ، /history\n"
+        "منوی فرمان تلگرام: /menu ، /ai ، /account ، /preflight ، /order_check ، /myid ، /news ، /price ، /analyze ، /history\n"
         "خلاصه گزارش فیلترها: /diagnostics_summary | فایل: /diagnostics_csv\n"
         "خلاصه آزمون فرضی موج‌ها: /shadow_summary | فایل: /shadow_csv\n"
         "داده پژوهشی هوشمندی بازار: /market_intel_csv\n"
@@ -4882,6 +4898,7 @@ def validate_handlers():
         "account_command": account_command,
         "paper_preflight_command": paper_preflight_command,
         "order_check_command": order_check_command,
+        "myid_command": myid_command,
         "openmarket_test": openmarket_test,
         "openmarket_oi_test": openmarket_oi_test,
         "openmarket_cvd_test": openmarket_cvd_test,
@@ -4926,6 +4943,7 @@ def main():
     app.add_handler(CommandHandler("account", account_command))
     app.add_handler(CommandHandler("preflight", paper_preflight_command))
     app.add_handler(CommandHandler("order_check", order_check_command))
+    app.add_handler(CommandHandler("myid", myid_command))
     app.add_handler(CommandHandler("openmarket_test", openmarket_test))
     app.add_handler(CommandHandler("openmarket_oi_test", openmarket_oi_test))
     app.add_handler(CommandHandler("openmarket_cvd_test", openmarket_cvd_test))
