@@ -215,6 +215,20 @@ def fetch_regular_order(order_id=None, orig_client_order_id=None,
     return _as_dict(payload, "regular order")
 
 
+def fetch_regular_order_v2(order_id=None, orig_client_order_id=None, **auth):
+    """Read an actual v2 regular order by exchange or client order ID."""
+    if bool(order_id) == bool(orig_client_order_id):
+        raise ValueError("Provide exactly one order_id or orig_client_order_id")
+    params = []
+    if order_id is not None:
+        params.append(("orderId", str(order_id)))
+    else:
+        params.append(("origClientOrderId", str(orig_client_order_id)))
+    params.append(("category", "USDT"))
+    payload = signed_get("/api/v2/futures/order", params, **auth)
+    return _as_dict(payload, "v2 regular order")
+
+
 def fetch_algo_order_detail(order_id=None, orig_client_order_id=None, **auth):
     """Read one v2 plan/TP-SL order by exchange or client order ID."""
     if bool(order_id) == bool(orig_client_order_id):
@@ -266,9 +280,8 @@ def fetch_trigger_execution_details(symbol, algo_order_id, **auth):
             "read_only": True,
         }
 
-    execution = fetch_regular_order(
+    execution = fetch_regular_order_v2(
         order_id=executed_order_id,
-        order_type="LIMIT",
         **auth,
     )
     if str(execution.get("symbol", "")).upper() != str(symbol).upper():
