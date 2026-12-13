@@ -43,7 +43,14 @@ from risk_management import format_leverage_plan, parse_risk_limits, recommend_l
 from toobit_account import (
     ToobitAccountError,
     fetch_account_snapshot,
+    fetch_exchange_info,
     format_account_snapshot,
+)
+from order_safety import (
+    OrderLedger,
+    build_paper_order_plan,
+    format_paper_order_plan,
+    parse_contract_spec,
 )
 
 
@@ -218,6 +225,7 @@ DIAGNOSTICS_FILE = os.path.join(BASE_DIR, "analysis_diagnostics.csv")
 SHADOW_FILE = os.path.join(BASE_DIR, "shadow_testing.csv")
 MARKET_INTELLIGENCE_FILE = os.path.join(BASE_DIR, "market_intelligence.csv")
 STATE_FILE = os.path.join(BASE_DIR, "bot_state.json")
+PAPER_ORDER_LEDGER_FILE = os.path.join(BASE_DIR, "paper_order_ledger.json")
 
 # Keep the existing CSV schema compatible with previously saved history files.
 CSV_FIELDS = [
@@ -347,7 +355,7 @@ MAIN_MENU = ReplyKeyboardMarkup(
         ["📊 تحلیل بازار SOL"],
         ["💰 قیمت لحظه‌ای", "📜 پنج تحلیل آخر"],
         ["ℹ️ راهنما", "🤖 دستیار هوشمند AI"],
-        ["🔐 وضعیت حساب"],
+        ["🔐 وضعیت حساب", "🧪 پیش‌نمایش سفارش"],
         ["🏠 منوی اصلی"],
     ],
     resize_keyboard=True,
@@ -3053,6 +3061,10 @@ def analyze_market():
 
     result = {
         "price": price,
+        "candle_close_time_utc": datetime.fromtimestamp(
+            (int(float(a["time"])) + INTERVAL_MS["5m"]) / 1000.0,
+            timezone.utc,
+        ).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "direction": direction,
         "bias": bias,
         "market_context_code": market_context_code,
@@ -3575,6 +3587,7 @@ async def configure_telegram_menu(application: Application):
         BotCommand("menu", "نمایش پنل‌های اصلی"),
         BotCommand("ai", "گفت‌وگو با دستیار هوشمند"),
         BotCommand("account", "وضعیت فقط‌خواندنی حساب فیوچرز"),
+        BotCommand("preflight", "پیش‌نمایش سفارش؛ بدون ارسال واقعی"),
         BotCommand("news", "اخبار مهم بازار در ۷۲ ساعت اخیر"),
         BotCommand("start", "شروع و نمایش منو"),
         BotCommand("price", "قیمت لحظه‌ای SOL"),
@@ -3651,6 +3664,79 @@ async def account_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as error:
         logger.exception("toobit_account_unexpected_error error_type=%s", type(error).__name__)
         await waiting.edit_text("خطای غیرمنتظره در خواندن حساب رخ داد؛ Logs را بررسی کن.")
+
+
+async def paper_preflight_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Build and persist a paper-only order preview; never submit an exchange order."""
+    if not _account_user_is_allowed(update):
+        await update.message.reply_text(
+            "⛔ دسترسی پیش‌نمایش سفارش فقط برای کاربر مجاز و در گفت‌وگوی خصوصی فعال است."
+        )
+        return
+
+    if not os.getenv("TOOBIT_API_KEY", "").strip() or not os.getenv("TOOBIT_API_SECRET", "").strip():
+        await update.message.reply_text(
+            "برای پیش‌بررسی دقیق، کلیدهای فقط‌خواندنی Toobit باید در Environment سرویس آزمایشی باشند. "
+            "کلید را در چت نفرست."
+        )
+        return
+
+    waiting = await update.message.reply_text(
+        "🧪 در حال تحلیل تازه SOL و بررسی موجودی، موقعیت‌ها، سفارش‌ها و مشخصات قرارداد ..."
+    )
+    try:
+        analysis, account_snapshot, exchange_info = await asyncio.gather(
+            asyncio.to_thread(analyze_market),
+            asyncio.to_thread(fetch_account_snapshot, TOOBIT_SYMBOL),
+            asyncio.to_thread(fetch_exchange_info),
+        )
+        contract_spec = parse_contract_spec(exchange_info, TOOBIT_SYMBOL)
+        try:
+            risk_pct = float(os.getenv("ORDER_RISK_BUDGET_PCT", "0.5"))
+        except (TypeError, ValueError):
+            risk_pct = 0.5
+        try:
+            margin_pct = float(os.getenv("ORDER_MAX_MARGIN_USAGE_PCT", "30"))
+        except (TypeError, ValueError):
+            margin_pct = 30.0
+
+        plan = build_paper_order_plan(
+            analysis=analysis,
+            account_snapshot=account_snapshot,
+            contract_spec=contract_spec,
+            leverage_plan=analysis.get("leverage_plan"),
+            risk_budget_pct=risk_pct,
+            max_margin_usage_pct=margin_pct,
+        )
+        if plan.get("status") == "PAPER_READY":
+            ledger = OrderLedger(PAPER_ORDER_LEDGER_FILE)
+            reserved = ledger.reserve(
+                plan["idempotency_key"],
+                plan["client_order_id"],
+                plan,
+            )
+            if reserved:
+                plan["ledger_status"] = "PREPARED"
+            else:
+                plan["status"] = "DUPLICATE_SIGNAL_ALREADY_RESERVED"
+                plan["ledger_status"] = ledger.get(plan["idempotency_key"]).get("status")
+        report = format_paper_order_plan(plan)
+        await waiting.edit_text(report)
+        logger.info(
+            "paper_preflight_complete status=%s direction=%s reserved=%s",
+            plan.get("status"), plan.get("direction"), plan.get("ledger_status"),
+        )
+    except ToobitAccountError as error:
+        logger.warning("paper_preflight_account_error type=%s", type(error).__name__)
+        await waiting.edit_text(
+            "پیش‌بررسی حساب کامل نشد. مجوز USER_DATA، کلیدها و محدودیت IP را بررسی کن.\n"
+            f"جزئیات امن: {error}"
+        )
+    except Exception as error:
+        logger.exception("paper_preflight_failed error_type=%s", type(error).__name__)
+        await waiting.edit_text(
+            "پیش‌نمایش سفارش کامل نشد؛ هیچ سفارشی ارسال نشده است. Logs را بررسی کن."
+        )
 
 
 async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4687,9 +4773,10 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "۳) 📜 پنج تحلیل آخر: نمایش تاریخچه تحلیل‌ها\n"
         "۴) ℹ️ راهنما: همین بخش\n"
         "۵) 🤖 دستیار هوشمند AI: پرسش‌وپاسخ با زمینه تحلیل و اخبار ربات\n"
-        "۶) 🔐 وضعیت حساب: موجودی، موقعیت‌ها و اهرم فعلی (فقط‌خواندنی و محدود به کاربر مجاز)\n\n"
+        "۶) 🔐 وضعیت حساب: موجودی، موقعیت‌ها و اهرم فعلی (فقط‌خواندنی و محدود به کاربر مجاز)\n"
+        "۷) 🧪 پیش‌نمایش سفارش: محاسبه اندازه موقعیت و حدضرر/اهداف، بدون ارسال سفارش واقعی\n\n"
         "برای خروج از AI یا بازگشت به پنل‌ها، 🏠 منوی اصلی را بزن.\n"
-        "منوی فرمان تلگرام: /menu ، /ai ، /account ، /news ، /price ، /analyze ، /history\n"
+        "منوی فرمان تلگرام: /menu ، /ai ، /account ، /preflight ، /news ، /price ، /analyze ، /history\n"
         "خلاصه گزارش فیلترها: /diagnostics_summary | فایل: /diagnostics_csv\n"
         "خلاصه آزمون فرضی موج‌ها: /shadow_summary | فایل: /shadow_csv\n"
         "داده پژوهشی هوشمندی بازار: /market_intel_csv\n"
@@ -4721,6 +4808,9 @@ async def menu_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif text == "🔐 وضعیت حساب":
         context.user_data["ai_mode"] = False
         await account_command(update, context)
+    elif text == "🧪 پیش‌نمایش سفارش":
+        context.user_data["ai_mode"] = False
+        await paper_preflight_command(update, context)
     elif context.user_data.get("ai_mode"):
         await ai_message(update, context)
     else:
@@ -4741,6 +4831,7 @@ def validate_handlers():
         "history": history,
         "help_command": help_command,
         "account_command": account_command,
+        "paper_preflight_command": paper_preflight_command,
         "openmarket_test": openmarket_test,
         "openmarket_oi_test": openmarket_oi_test,
         "openmarket_cvd_test": openmarket_cvd_test,
@@ -4783,6 +4874,7 @@ def main():
     app.add_handler(CommandHandler("history", history))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("account", account_command))
+    app.add_handler(CommandHandler("preflight", paper_preflight_command))
     app.add_handler(CommandHandler("openmarket_test", openmarket_test))
     app.add_handler(CommandHandler("openmarket_oi_test", openmarket_oi_test))
     app.add_handler(CommandHandler("openmarket_cvd_test", openmarket_cvd_test))
