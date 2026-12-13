@@ -67,6 +67,58 @@ class OrderSafetyTests(unittest.TestCase):
         self.assertEqual(spec["step_contracts"], Decimal("0.1"))
         self.assertEqual(spec["max_contracts"], Decimal("1000"))
 
+    def test_quantity_respects_lcm_of_lot_step_and_precision(self):
+        exchange_info = {
+            "contracts": [{
+                "symbol": "SOL-SWAP-USDT",
+                "status": "TRADING",
+                "inverse": False,
+                "contractMultiplier": "1",
+                "minTradePrecision": "0.1",
+                "filters": [
+                    {"filterType": "LOT_SIZE", "minQty": "0.3", "maxQty": "100000", "stepSize": "0.15"},
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.001"},
+                ],
+            }]
+        }
+        spec = parse_contract_spec(exchange_info, "SOL-SWAP-USDT")
+        plan = build_paper_order_plan(
+            analysis=self.analysis,
+            account_snapshot=self.account,
+            contract_spec=spec,
+            leverage_plan=self.leverage,
+        )
+        self.assertEqual(plan["status"], "PAPER_READY")
+        contracts = Decimal(plan["contracts"])
+        self.assertEqual(contracts % Decimal("0.15"), Decimal("0"))
+        self.assertEqual(contracts % Decimal("0.1"), Decimal("0"))
+        self.assertEqual(contracts % Decimal("0.3"), Decimal("0"))
+
+    def test_quantity_order_does_not_apply_value_quantity_min_notional_filter(self):
+        # Toobit's MIN_NOTIONAL filter is not used for a quantity-based order.
+        info = {
+            "contracts": [{
+                "symbol": "SOL-SWAP-USDT",
+                "status": "TRADING",
+                "inverse": False,
+                "contractMultiplier": "1",
+                "filters": [
+                    {"filterType": "LOT_SIZE", "minQty": "0.1", "maxQty": "100000", "stepSize": "0.1"},
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.001"},
+                    {"filterType": "MIN_NOTIONAL", "minNotional": "5000"},
+                ],
+            }]
+        }
+        spec = parse_contract_spec(info, "SOL-SWAP-USDT")
+        plan = build_paper_order_plan(
+            analysis=self.analysis,
+            account_snapshot=self.account,
+            contract_spec=spec,
+            leverage_plan=self.leverage,
+        )
+        self.assertEqual(plan["status"], "PAPER_READY")
+        self.assertGreater(Decimal(plan["contracts"]), Decimal("0"))
+
     def test_rejects_inverse_or_nontrading_contract(self):
         info = {"contracts": [dict(self.exchange_info["contracts"][0], inverse=True)]}
         with self.assertRaises(ValueError):
@@ -89,7 +141,13 @@ class OrderSafetyTests(unittest.TestCase):
             Decimal(plan["estimated_stop_loss_risk_usdt"]),
             Decimal(plan["risk_budget_usdt"]),
         )
-        self.assertEqual(plan["exchange_order_preview"]["takeProfit"], "102")
+        preview = plan["exchange_order_preview"]
+        self.assertEqual(preview["type"], "MARKET")
+        self.assertEqual(preview["side"], "BUY")
+        self.assertEqual(preview["positionSide"], "LONG")
+        self.assertEqual(preview["quantity"], plan["contracts"])
+        self.assertEqual(preview["takeProfit"], "102")
+        self.assertEqual(preview["stopLoss"], "98")
         self.assertFalse(plan["live_submission_allowed"])
         self.assertTrue(plan["secondary_targets_require_exit_allocation"])
 
@@ -106,6 +164,9 @@ class OrderSafetyTests(unittest.TestCase):
             contract_spec=self.spec, leverage_plan=self.leverage,
         )
         self.assertEqual(plan["entry_side"], "SELL_OPEN")
+        self.assertEqual(plan["exchange_order_preview"]["type"], "MARKET")
+        self.assertEqual(plan["exchange_order_preview"]["side"], "SELL")
+        self.assertEqual(plan["exchange_order_preview"]["positionSide"], "SHORT")
 
     def test_blocks_news_signal_missing_account_or_existing_position(self):
         news_analysis = dict(self.analysis, news_block_entry=True)
