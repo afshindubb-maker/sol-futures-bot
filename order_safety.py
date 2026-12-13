@@ -63,6 +63,9 @@ def parse_contract_spec(exchange_info, symbol):
     step_underlying = _decimal(lot.get("stepSize"))
     tick_size = _decimal(price_filter.get("tickSize"))
     min_notional = _decimal(notional_filter.get("minNotional", "0")) or Decimal("0")
+    precision_step = _decimal(contract.get("minTradePrecision", "0"))
+    if precision_step is None or precision_step < 0:
+        raise ValueError("Contract quantity precision is invalid")
     if (
         min_underlying is None or max_underlying is None
         or step_underlying is None or tick_size is None
@@ -80,6 +83,7 @@ def parse_contract_spec(exchange_info, symbol):
         "min_contracts": min_underlying / multiplier,
         "max_contracts": max_underlying / multiplier,
         "step_contracts": step_underlying / multiplier,
+        "min_trade_precision": precision_step,
         "tick_size": tick_size,
         "min_notional_usdt": min_notional,
         "source": "TOOBIT_EXCHANGE_INFO",
@@ -91,6 +95,19 @@ def _floor_step(value, step):
         return Decimal("0")
     units = (value / step).to_integral_value(rounding=ROUND_DOWN)
     return units * step
+
+
+def _ceil_step(value, step):
+    if value <= 0 or step <= 0:
+        return Decimal("0")
+    units = (value / step).to_integral_value(rounding="ROUND_UP")
+    return units * step
+
+
+def _round_price(price, tick_size, round_up):
+    if price <= 0 or tick_size <= 0:
+        raise ValueError("Price and tick size must be positive")
+    return _ceil_step(price, tick_size) if round_up else _floor_step(price, tick_size)
 
 
 def _fmt_decimal(value):
@@ -143,10 +160,29 @@ def build_paper_order_plan(
     if not isinstance(leverage_plan, dict) or leverage_plan.get("status") != "CALCULATED":
         return {"status": "LEVERAGE_PLAN_UNAVAILABLE"}
 
-    leverage = _decimal(leverage_plan.get("recommended_leverage"))
+    recommended_leverage = _decimal(leverage_plan.get("recommended_leverage"))
     exchange_max = _decimal(leverage_plan.get("exchange_max_leverage"))
-    if leverage is None or exchange_max is None or leverage < 1 or leverage > exchange_max:
+    account_leverage_row = account_snapshot.get("leverage")
+    account_leverage = (
+        _decimal(account_leverage_row.get("leverage"))
+        if isinstance(account_leverage_row, dict) else None
+    )
+    if (
+        recommended_leverage is None or exchange_max is None
+        or recommended_leverage < 1 or recommended_leverage > exchange_max
+    ):
         return {"status": "INVALID_LEVERAGE_PLAN"}
+    if account_leverage is None or account_leverage < 1:
+        return {"status": "ACCOUNT_LEVERAGE_UNAVAILABLE"}
+    if account_leverage > recommended_leverage:
+        return {
+            "status": "ACCOUNT_LEVERAGE_ABOVE_MODEL_LIMIT",
+            "account_leverage": str(account_leverage),
+            "recommended_leverage": str(recommended_leverage),
+        }
+    # The preflight uses the account's already configured leverage. It never
+    # assumes a leverage change can happen as part of this preview.
+    leverage = account_leverage
 
     risk_pct = _decimal(risk_budget_pct)
     margin_usage_pct = _decimal(max_margin_usage_pct)
@@ -177,14 +213,39 @@ def build_paper_order_plan(
     min_contracts = _decimal(contract_spec.get("min_contracts"))
     max_contracts = _decimal(contract_spec.get("max_contracts"))
     step_contracts = _decimal(contract_spec.get("step_contracts"))
+    min_trade_precision = _decimal(contract_spec.get("min_trade_precision", 0))
     min_notional = _decimal(contract_spec.get("min_notional_usdt", 0))
     if (
         multiplier is None or multiplier <= 0
         or min_contracts is None or max_contracts is None
         or step_contracts is None or step_contracts <= 0
+        or min_trade_precision is None or min_trade_precision < 0
         or min_notional is None
     ):
         return {"status": "INVALID_CONTRACT_SPEC"}
+
+    tick_size = _decimal(contract_spec.get("tick_size"))
+    precision_step = _decimal(contract_spec.get("min_trade_precision", 0))
+    if tick_size is None or tick_size <= 0 or precision_step is None or precision_step < 0:
+        return {"status": "INVALID_CONTRACT_SPEC"}
+
+    if direction == "LONG":
+        stop = _round_price(stop, tick_size, round_up=False)
+        tp1 = _round_price(tp1, tick_size, round_up=True)
+        tp2 = _round_price(tp2, tick_size, round_up=True)
+        tp3 = _round_price(tp3, tick_size, round_up=True)
+    else:
+        stop = _round_price(stop, tick_size, round_up=True)
+        tp1 = _round_price(tp1, tick_size, round_up=False)
+        tp2 = _round_price(tp2, tick_size, round_up=False)
+        tp3 = _round_price(tp3, tick_size, round_up=False)
+
+    if direction == "LONG":
+        valid_protection = stop < entry < tp1 < tp2 < tp3
+    else:
+        valid_protection = stop > entry > tp1 > tp2 > tp3
+    if not valid_protection:
+        return {"status": "INVALID_PROTECTIVE_PRICE_ORDER_AFTER_TICK_ROUNDING"}
 
     stop_fraction = abs(entry - stop) / entry
     if stop_fraction <= 0 or stop_fraction >= 1:
@@ -198,7 +259,10 @@ def build_paper_order_plan(
     target_notional = min(risk_based_notional, margin_cap_notional)
     desired_underlying = target_notional / entry
     desired_contracts = desired_underlying / multiplier
-    contracts = _floor_step(desired_contracts, step_contracts)
+    quantity_step = max(step_contracts, min_trade_precision)
+    if quantity_step <= 0:
+        return {"status": "INVALID_CONTRACT_SPEC"}
+    contracts = _floor_step(desired_contracts, quantity_step)
 
     if contracts < min_contracts:
         return {
@@ -208,7 +272,7 @@ def build_paper_order_plan(
             "minimum_notional_usdt": _fmt_decimal(min_notional),
         }
     if contracts > max_contracts:
-        contracts = _floor_step(max_contracts, step_contracts)
+        contracts = _floor_step(max_contracts, quantity_step)
     underlying_qty = contracts * multiplier
     notional = underlying_qty * entry
     if notional < min_notional:
@@ -241,7 +305,8 @@ def build_paper_order_plan(
         "underlying_quantity": _fmt_decimal(underlying_qty),
         "contract_multiplier": _fmt_decimal(multiplier),
         "notional_usdt": _fmt_decimal(notional),
-        "recommended_leverage": int(leverage),
+        "recommended_leverage": int(recommended_leverage),
+        "account_leverage_used": int(leverage),
         "required_initial_margin_estimate_usdt": _fmt_decimal(required_margin),
         "available_balance_usdt": _fmt_decimal(available),
         "risk_budget_usdt": _fmt_decimal(risk_budget),
@@ -289,6 +354,9 @@ def format_paper_order_plan(plan):
         "CONTRACT_SPEC_UNAVAILABLE": "مشخصات زنده قرارداد از Toobit دریافت نشده است.",
         "LEVERAGE_PLAN_UNAVAILABLE": "برنامه اهرم معتبر موجود نیست.",
         "INVALID_LEVERAGE_PLAN": "اهرم پیشنهادی با سقف مجاز سازگار نیست.",
+        "ACCOUNT_LEVERAGE_UNAVAILABLE": "اهرم واقعیِ تنظیم‌شده در حساب از Toobit دریافت نشد.",
+        "ACCOUNT_LEVERAGE_ABOVE_MODEL_LIMIT": "اهرم فعلی حساب از سقف محافظه‌کارانه مدل بیشتر است؛ پیش‌نمایش مسدود شد.",
+        "INVALID_PROTECTIVE_PRICE_ORDER_AFTER_TICK_ROUNDING": "پس از گردکردن قیمت‌ها با گام صرافی، ترتیب حدضرر و اهداف معتبر نیست.",
         "INVALID_RISK_SETTINGS": "تنظیمات بودجه ریسک یا مصرف مارجین نامعتبر است.",
         "INVALID_PROTECTIVE_PRICES": "قیمت ورود، حدضرر یا اهداف ناقص است.",
         "INVALID_PROTECTIVE_PRICE_ORDER": "ترتیب قیمت حدضرر و اهداف با جهت معامله سازگار نیست.",
@@ -316,7 +384,8 @@ def format_paper_order_plan(plan):
         f"تعداد قرارداد: {plan['contracts']}",
         f"مقدار دارایی پایه: {plan['underlying_quantity']} SOL",
         f"ارزش اسمی موقعیت: {plan['notional_usdt']} USDT",
-        f"اهرم پیشنهادی محاسباتی: {plan['recommended_leverage']}x",
+        f"اهرم پیشنهادی مدل: {plan['recommended_leverage']}x",
+        f"اهرم فعلی استفاده‌شده در محاسبه مارجین: {plan['account_leverage_used']}x",
         f"مارجین اولیه تخمینی: {plan['required_initial_margin_estimate_usdt']} USDT",
         "━━━━━━━━━━━━━━",
         f"بودجه ریسک: {plan['risk_budget_usdt']} USDT",
