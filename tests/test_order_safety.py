@@ -40,6 +40,7 @@ class OrderSafetyTests(unittest.TestCase):
         self.account = {
             "read_only": True,
             "balance": {"availableBalance": "1000"},
+            "leverage": {"symbolId": "SOL-SWAP-USDT", "leverage": "5", "marginType": "ISOLATED"},
             "positions": [],
             "open_orders": [],
         }
@@ -167,7 +168,8 @@ class OrderSafetyTests(unittest.TestCase):
             self.assertFalse(ledger.reserve("signal-key", "client-123", {"mode": "PAPER"}))
             reloaded = OrderLedger(path)
             self.assertEqual(reloaded.get("signal-key")["status"], "PREPARED")
-            self.assertEqual(json.load(open(path, encoding="utf-8"))["version"], 1)
+            with open(path, encoding="utf-8") as file_obj:
+                self.assertEqual(json.load(file_obj)["version"], 1)
 
     def test_ledger_enforces_status_transitions(self):
         with tempfile.TemporaryDirectory() as directory:
