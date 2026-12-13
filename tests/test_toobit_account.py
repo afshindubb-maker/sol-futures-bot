@@ -216,7 +216,7 @@ class ToobitAccountTests(unittest.TestCase):
         self.assertEqual(result["remaining_positions"][0]["position"], "1")
         self.assertEqual(regular_mock.call_count, 2)
         report = format_trigger_execution_report(result)
-        self.assertIn("1 قرارداد", report)
+        self.assertIn("1.000000 قرارداد", report)
         self.assertIn("اجرای سفارش کامل نشده", report)
         self.assertNotIn("\\\\n", report)
 
