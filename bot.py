@@ -238,6 +238,7 @@ DIAGNOSTICS_FIELDS = [
     "cvd_available", "cvd_net_delta_pct", "cvd_direction",
     "cvd_positive_intervals", "cvd_negative_intervals",
     "long_cvd_ok", "short_cvd_ok", "cvd_error", "cvd_cache_hit",
+    "btc_context_json",
     "confirmation_available", "long_confirmation", "short_confirmation",
     "sl", "tp1", "tp2", "tp3",
 ]
@@ -607,6 +608,7 @@ def save_diagnostics(data):
         "short_cvd_ok": data.get("short_cvd_ok"),
         "cvd_error": data.get("cvd_error"),
         "cvd_cache_hit": data.get("cvd_cache_hit"),
+        "btc_context_json": json.dumps(data.get("btc_context", {}), ensure_ascii=False, allow_nan=False),
         "confirmation_available": data.get("confirmation_available"),
         "long_confirmation": data.get("long_confirmation"),
         "short_confirmation": data.get("short_confirmation"),
@@ -1371,7 +1373,7 @@ def _fetch_openmarket_cvd(raw_symbol=OPENMARKET_SYMBOL):
         params={
             "type": "TRADE_AGG",
             "exchange": OPENMARKET_EXCHANGE,
-            "rawSymbol": OPENMARKET_SYMBOL,
+            "rawSymbol": raw_symbol,
             "interval": OPENMARKET_INTERVAL,
             "from": from_seconds,
             "period": 3600,
@@ -1398,7 +1400,7 @@ def _fetch_openmarket_cvd(raw_symbol=OPENMARKET_SYMBOL):
             continue
         if (
             market.get("exchange") != OPENMARKET_EXCHANGE
-            or market.get("rawSymbol") != OPENMARKET_SYMBOL
+            or market.get("rawSymbol") != raw_symbol
         ):
             continue
 
@@ -1467,7 +1469,7 @@ def _fetch_openmarket_cvd(raw_symbol=OPENMARKET_SYMBOL):
         direction = "BALANCED"
 
     return {
-        "symbol": OPENMARKET_SYMBOL,
+        "symbol": raw_symbol,
         "exchange": OPENMARKET_EXCHANGE,
         "interval": OPENMARKET_INTERVAL,
         "buy_volume_usd": buy_total,
@@ -3055,6 +3057,27 @@ def analyze_market():
             "cvd_positive_intervals": int(cvd_data["positive_intervals"]),
             "cvd_negative_intervals": int(cvd_data["negative_intervals"]),
         })
+
+    # BTC trend and cross-asset behavior are recorded as research context only.
+    # This additional layer does not alter any existing SOL entry condition.
+    btc_context = summarize_bitcoin_context(
+        frames["5m"],
+        btc_frames,
+        sol_direction=direction,
+        btc_price=btc_price,
+        btc_oi=btc_oi_data,
+        btc_cvd=btc_cvd_data,
+    )
+    result["btc_context"] = btc_context
+    logger.info(
+        "bitcoin_context status=%s bias=%s alignment=%s corr_6h=%s oi=%s cvd=%s",
+        btc_context.get("status"),
+        btc_context.get("bias"),
+        btc_context.get("sol_alignment"),
+        btc_context.get("sol_btc_correlation_6h"),
+        bool(btc_oi_data),
+        bool(btc_cvd_data),
+    )
 
     # News remains a separate contextual/risk layer. It does not alter the
     # existing 5-point technical scores or the Shadow candidate calculations.
