@@ -109,9 +109,10 @@ def signed_get(path, params, *, api_key=None, api_secret=None,
 
 
 def fetch_futures_balance(**auth):
+    # USDT-M is the documented default; category="USDC" is only for USDC-M.
     payload = signed_get(
         "/api/v1/futures/balance",
-        [("category", "USDT")],
+        [],
         **auth,
     )
     return _as_list(payload, "futures balance")
