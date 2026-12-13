@@ -68,9 +68,10 @@ def _correlation_and_beta(sol_candles, btc_candles, lookback=72):
     sol = _frame(sol_candles)[["time", "close"]].rename(columns={"close": "sol"})
     btc = _frame(btc_candles)[["time", "close"]].rename(columns={"close": "btc"})
     joined = sol.merge(btc, on="time", how="inner").sort_values("time")
-    if len(joined) < 22:
+    if len(joined) < 50:
         return {"correlation": None, "beta": None, "samples": max(0, len(joined) - 1)}
-    returns = joined[["sol", "btc"]].pct_change().replace([float("inf"), -float("inf")], pd.NA).dropna().tail(lookback)
+    returns = joined[["sol", "btc"]].pct_change()
+    returns = returns.replace([float("inf"), -float("inf")], float("nan")).dropna().tail(lookback)
     if len(returns) < 20:
         return {"correlation": None, "beta": None, "samples": len(returns)}
     btc_variance = float(returns["btc"].var())
