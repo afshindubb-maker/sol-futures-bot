@@ -136,11 +136,21 @@ def fetch_account_leverage(symbol, **auth):
     return _as_list(payload, "account leverage")
 
 
+def fetch_open_orders(symbol, **auth):
+    payload = signed_get(
+        "/api/v1/futures/openOrders",
+        [("symbol", symbol)],
+        **auth,
+    )
+    return _as_list(payload, "open orders")
+
+
 def fetch_account_snapshot(symbol, **auth):
     """Read balance, current positions and leverage mode; no state is mutated."""
     balance_rows = fetch_futures_balance(**auth)
     positions = fetch_positions(symbol, **auth)
     leverage_rows = fetch_account_leverage(symbol, **auth)
+    open_order_rows = fetch_open_orders(symbol, **auth)
 
     usdt_balance = next(
         (row for row in balance_rows
@@ -169,6 +179,10 @@ def fetch_account_snapshot(symbol, **auth):
         "balance": usdt_balance,
         "leverage": symbol_leverage,
         "positions": current_positions,
+        "open_orders": [
+            row for row in open_order_rows
+            if isinstance(row, dict) and str(row.get("symbol", "")).upper() == symbol.upper()
+        ],
         "read_only": True,
     }
 
@@ -186,6 +200,7 @@ def format_account_snapshot(snapshot):
     balance = snapshot.get("balance")
     leverage = snapshot.get("leverage")
     positions = snapshot.get("positions") or []
+    open_orders = snapshot.get("open_orders") or []
 
     lines = [
         "🔐 وضعیت حساب فیوچرز Toobit",
@@ -210,9 +225,20 @@ def format_account_snapshot(snapshot):
             f"نوع مارجین حساب: {leverage.get('marginType', 'نامشخص')}",
         ])
 
-    lines.extend(["━━━━━━━━━━━━━━", f"موقعیت باز {len(positions)} مورد:"])
+    lines.extend([
+        "━━━━━━━━━━━━━━",
+        f"موقعیت باز {len(positions)} مورد:",
+        f"سفارش باز/شرطی {len(open_orders)} مورد:",
+    ])
     if not positions:
         lines.append("در حال حاضر برای این قرارداد موقعیت بازی گزارش نشده است.")
+    if not open_orders:
+        lines.append("سفارش باز یا شرطیِ فعالی برای این قرارداد گزارش نشده است.")
+    for order in open_orders[:8]:
+        lines.append(
+            f"• سفارش {order.get('type', 'نامشخص')} | {order.get('side', 'نامشخص')} | "
+            f"وضعیت {order.get('status', 'نامشخص')} | شناسه {order.get('orderId', 'نامشخص')}"
+        )
     for row in positions:
         lines.extend([
             f"• جهت: {row.get('side', 'نامشخص')} | تعداد قرارداد: {_fmt(row.get('position'), 6)}",
