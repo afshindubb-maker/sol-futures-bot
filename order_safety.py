@@ -1,0 +1,361 @@
+"""Paper-only order preflight, contract sizing, and durable idempotency ledger.
+
+This module has no HTTP client and cannot place, amend, or cancel an order.
+It prepares a validated order preview for later, separately authorized execution.
+"""
+import json
+import math
+import os
+import tempfile
+import threading
+import hashlib
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
+
+
+def _decimal(value):
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return number if number.is_finite() else None
+
+
+def parse_contract_spec(exchange_info, symbol):
+    """Parse live USDT-M contract metadata; no precision is hard-coded."""
+    if not isinstance(exchange_info, dict):
+        raise ValueError("Invalid exchangeInfo response")
+    contracts = exchange_info.get("contracts")
+    if not isinstance(contracts, list):
+        raise ValueError("exchangeInfo has no contracts list")
+    contract = next(
+        (row for row in contracts
+         if isinstance(row, dict) and row.get("symbol") == symbol),
+        None,
+    )
+    if contract is None:
+        raise ValueError(f"Contract specification unavailable for {symbol}")
+    if str(contract.get("status", "")).upper() != "TRADING":
+        raise ValueError("Contract is not in TRADING status")
+    if contract.get("inverse") is True:
+        raise ValueError("Inverse contracts are not supported by this sizing module")
+
+    multiplier = _decimal(contract.get("contractMultiplier"))
+    if multiplier is None or multiplier <= 0:
+        raise ValueError("Contract multiplier is missing or invalid")
+
+    filters = contract.get("filters")
+    if not isinstance(filters, list):
+        raise ValueError("Contract filters are unavailable")
+    by_type = {
+        row.get("filterType"): row for row in filters if isinstance(row, dict)
+    }
+    lot = by_type.get("LOT_SIZE")
+    price_filter = by_type.get("PRICE_FILTER")
+    notional_filter = by_type.get("MIN_NOTIONAL", {})
+
+    if not isinstance(lot, dict) or not isinstance(price_filter, dict):
+        raise ValueError("LOT_SIZE or PRICE_FILTER is missing")
+
+    # Toobit documentation defines futures LOT_SIZE quantities in underlying
+    # asset units (not contract counts). Convert all bounds/steps to contracts.
+    min_underlying = _decimal(lot.get("minQty"))
+    max_underlying = _decimal(lot.get("maxQty"))
+    step_underlying = _decimal(lot.get("stepSize"))
+    tick_size = _decimal(price_filter.get("tickSize"))
+    min_notional = _decimal(notional_filter.get("minNotional", "0")) or Decimal("0")
+    if (
+        min_underlying is None or max_underlying is None
+        or step_underlying is None or tick_size is None
+        or min_underlying < 0 or max_underlying <= 0
+        or step_underlying <= 0 or tick_size <= 0
+        or min_notional < 0
+    ):
+        raise ValueError("Contract precision filters are invalid")
+
+    return {
+        "symbol": symbol,
+        "status": "TRADING",
+        "inverse": False,
+        "contract_multiplier": multiplier,
+        "min_contracts": min_underlying / multiplier,
+        "max_contracts": max_underlying / multiplier,
+        "step_contracts": step_underlying / multiplier,
+        "tick_size": tick_size,
+        "min_notional_usdt": min_notional,
+        "source": "TOOBIT_EXCHANGE_INFO",
+    }
+
+
+def _floor_step(value, step):
+    if value <= 0 or step <= 0:
+        return Decimal("0")
+    units = (value / step).to_integral_value(rounding=ROUND_DOWN)
+    return units * step
+
+
+def _fmt_decimal(value):
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def build_paper_order_plan(
+    *,
+    analysis,
+    account_snapshot,
+    contract_spec,
+    leverage_plan,
+    risk_budget_pct=0.5,
+    max_margin_usage_pct=30.0,
+):
+    """Build a market-entry preview with a full-size SL and TP1 attachment.
+
+    TP2/TP3 are retained in the plan as later scale-out targets. Exit allocation
+    is intentionally not invented; it must be specified before staged exits.
+    """
+    if not isinstance(analysis, dict):
+        return {"status": "INVALID_ANALYSIS"}
+    direction = str(analysis.get("direction", "")).upper()
+    if direction not in {"LONG", "SHORT"}:
+        return {"status": "NO_VALID_ENTRY_SIGNAL", "direction": direction}
+    if analysis.get("news_block_entry") or analysis.get("news_block_entries"):
+        return {"status": "NEWS_BLOCKED", "direction": direction}
+    if not analysis.get("confirmation_available"):
+        return {"status": "OI_CVD_CONFIRMATION_UNAVAILABLE"}
+    confirmation_key = "long_confirmation" if direction == "LONG" else "short_confirmation"
+    if not analysis.get(confirmation_key):
+        return {"status": "OI_CVD_CONFIRMATION_FAILED", "direction": direction}
+
+    if not isinstance(account_snapshot, dict) or account_snapshot.get("read_only") is not True:
+        return {"status": "ACCOUNT_SNAPSHOT_UNAVAILABLE"}
+    balance = account_snapshot.get("balance")
+    available = _decimal(balance.get("availableBalance")) if isinstance(balance, dict) else None
+    if available is None or available <= 0:
+        return {"status": "INSUFFICIENT_AVAILABLE_BALANCE"}
+    if account_snapshot.get("positions"):
+        return {"status": "POSITION_ALREADY_OPEN", "open_positions": len(account_snapshot["positions"])}
+
+    if not isinstance(contract_spec, dict) or contract_spec.get("status") != "TRADING":
+        return {"status": "CONTRACT_SPEC_UNAVAILABLE"}
+    if not isinstance(leverage_plan, dict) or leverage_plan.get("status") != "CALCULATED":
+        return {"status": "LEVERAGE_PLAN_UNAVAILABLE"}
+
+    leverage = _decimal(leverage_plan.get("recommended_leverage"))
+    exchange_max = _decimal(leverage_plan.get("exchange_max_leverage"))
+    if leverage is None or exchange_max is None or leverage < 1 or leverage > exchange_max:
+        return {"status": "INVALID_LEVERAGE_PLAN"}
+
+    risk_pct = _decimal(risk_budget_pct)
+    margin_usage_pct = _decimal(max_margin_usage_pct)
+    if (
+        risk_pct is None or risk_pct <= 0 or risk_pct > 5
+        or margin_usage_pct is None or margin_usage_pct <= 0
+        or margin_usage_pct > 50
+    ):
+        return {"status": "INVALID_RISK_SETTINGS"}
+
+    entry = _decimal(analysis.get("price"))
+    stop = _decimal(analysis.get("sl"))
+    tp1 = _decimal(analysis.get("tp1"))
+    tp2 = _decimal(analysis.get("tp2"))
+    tp3 = _decimal(analysis.get("tp3"))
+    if any(value is None or value <= 0 for value in (entry, stop, tp1, tp2, tp3)):
+        return {"status": "INVALID_PROTECTIVE_PRICES"}
+    if direction == "LONG":
+        valid_protection = stop < entry < tp1 < tp2 < tp3
+        side = "BUY_OPEN"
+    else:
+        valid_protection = stop > entry > tp1 > tp2 > tp3
+        side = "SELL_OPEN"
+    if not valid_protection:
+        return {"status": "INVALID_PROTECTIVE_PRICE_ORDER"}
+
+    multiplier = _decimal(contract_spec.get("contract_multiplier"))
+    min_contracts = _decimal(contract_spec.get("min_contracts"))
+    max_contracts = _decimal(contract_spec.get("max_contracts"))
+    step_contracts = _decimal(contract_spec.get("step_contracts"))
+    min_notional = _decimal(contract_spec.get("min_notional_usdt", 0))
+    if (
+        multiplier is None or multiplier <= 0
+        or min_contracts is None or max_contracts is None
+        or step_contracts is None or step_contracts <= 0
+        or min_notional is None
+    ):
+        return {"status": "INVALID_CONTRACT_SPEC"}
+
+    stop_fraction = abs(entry - stop) / entry
+    if stop_fraction <= 0 or stop_fraction >= 1:
+        return {"status": "INVALID_STOP_DISTANCE"}
+
+    risk_budget = available * risk_pct / Decimal("100")
+    risk_based_notional = risk_budget / stop_fraction
+    margin_cap_notional = (
+        available * leverage * margin_usage_pct / Decimal("100")
+    )
+    target_notional = min(risk_based_notional, margin_cap_notional)
+    desired_underlying = target_notional / entry
+    desired_contracts = desired_underlying / multiplier
+    contracts = _floor_step(desired_contracts, step_contracts)
+
+    if contracts < min_contracts:
+        return {
+            "status": "BELOW_MINIMUM_ORDER",
+            "desired_contracts": _fmt_decimal(desired_contracts),
+            "minimum_contracts": _fmt_decimal(min_contracts),
+            "minimum_notional_usdt": _fmt_decimal(min_notional),
+        }
+    if contracts > max_contracts:
+        contracts = _floor_step(max_contracts, step_contracts)
+    underlying_qty = contracts * multiplier
+    notional = underlying_qty * entry
+    if notional < min_notional:
+        return {"status": "BELOW_MINIMUM_NOTIONAL", "notional_usdt": _fmt_decimal(notional)}
+    required_margin = notional / leverage
+    if required_margin > available * margin_usage_pct / Decimal("100"):
+        return {"status": "MARGIN_CAP_EXCEEDED"}
+
+    actual_risk = notional * stop_fraction
+    if actual_risk > risk_budget:
+        # Rounding and caps should not increase risk, but fail closed if they do.
+        return {"status": "RISK_BUDGET_EXCEEDED"}
+
+    candle_id = str(analysis.get("candle_close_time_utc") or analysis.get("candle_id") or "")
+    if not candle_id:
+        # Do not generate IDs from wall-clock time; the same closed candle must
+        # retain the same idempotency key across repeated analyses/restarts.
+        return {"status": "CANDLE_ID_REQUIRED"}
+    identity = f"{contract_spec['symbol']}|{direction}|{candle_id}"
+    client_id = "solbot-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+
+    return {
+        "status": "PAPER_READY",
+        "execution_mode": "PAPER_ONLY",
+        "symbol": contract_spec["symbol"],
+        "direction": direction,
+        "entry_side": side,
+        "entry_reference_price": _fmt_decimal(entry),
+        "contracts": _fmt_decimal(contracts),
+        "underlying_quantity": _fmt_decimal(underlying_qty),
+        "contract_multiplier": _fmt_decimal(multiplier),
+        "notional_usdt": _fmt_decimal(notional),
+        "recommended_leverage": int(leverage),
+        "required_initial_margin_estimate_usdt": _fmt_decimal(required_margin),
+        "available_balance_usdt": _fmt_decimal(available),
+        "risk_budget_usdt": _fmt_decimal(risk_budget),
+        "estimated_stop_loss_risk_usdt": _fmt_decimal(actual_risk),
+        "stop_loss": _fmt_decimal(stop),
+        "take_profit_1": _fmt_decimal(tp1),
+        "take_profit_2": _fmt_decimal(tp2),
+        "take_profit_3": _fmt_decimal(tp3),
+        "idempotency_key": identity,
+        "client_order_id": client_id,
+        "exchange_order_preview": {
+            "symbol": contract_spec["symbol"],
+            "side": side,
+            "type": "LIMIT",
+            "quantity": _fmt_decimal(contracts),
+            "priceType": "MARKET",
+            "newClientOrderId": client_id,
+            "stopLoss": _fmt_decimal(stop),
+            "takeProfit": _fmt_decimal(tp1),
+            "slTriggerBy": "MARK_PRICE",
+            "tpTriggerBy": "MARK_PRICE",
+            "slOrderType": "MARKET",
+            "tpOrderType": "MARKET",
+        },
+        "secondary_targets_require_exit_allocation": True,
+        "live_submission_allowed": False,
+    }
+
+
+class OrderLedger:
+    """Atomic JSON ledger that prevents repeat processing of one candle signal."""
+
+    TERMINAL_STATUSES = {"REJECTED", "CANCELED", "CLOSED"}
+    ALLOWED_TRANSITIONS = {
+        "PREPARED": {"SUBMITTING", "REJECTED", "CANCELED"},
+        "SUBMITTING": {"UNKNOWN", "ACCEPTED", "PARTIALLY_FILLED", "FILLED", "REJECTED"},
+        "UNKNOWN": {"ACCEPTED", "PARTIALLY_FILLED", "FILLED", "REJECTED", "CANCELED"},
+        "ACCEPTED": {"PARTIALLY_FILLED", "FILLED", "CANCELED", "REJECTED"},
+        "PARTIALLY_FILLED": {"FILLED", "CANCELED", "PROTECTED", "REJECTED"},
+        "FILLED": {"PROTECTED", "CLOSED"},
+        "PROTECTED": {"CLOSED"},
+        "REJECTED": set(),
+        "CANCELED": set(),
+        "CLOSED": set(),
+    }
+
+    def __init__(self, path):
+        self.path = os.fspath(path)
+        self._lock = threading.RLock()
+
+    def _read(self):
+        if not os.path.exists(self.path):
+            return {"version": 1, "orders": {}}
+        with open(self.path, "r", encoding="utf-8") as file_obj:
+            data = json.load(file_obj)
+        if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("orders"), dict):
+            raise ValueError("Order ledger file is malformed")
+        return data
+
+    def _write_atomic(self, data):
+        directory = os.path.dirname(os.path.abspath(self.path))
+        os.makedirs(directory, exist_ok=True)
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="\n",
+                prefix=".order_ledger_", suffix=".tmp",
+                dir=directory, delete=False,
+            ) as file_obj:
+                temp_path = file_obj.name
+                json.dump(data, file_obj, ensure_ascii=False, indent=2)
+                file_obj.write("\n")
+                file_obj.flush()
+                os.fsync(file_obj.fileno())
+            os.replace(temp_path, self.path)
+        except Exception:
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+            raise
+
+    def reserve(self, idempotency_key, client_order_id, plan):
+        if not idempotency_key or not client_order_id:
+            raise ValueError("Idempotency key and client order ID are required")
+        with self._lock:
+            data = self._read()
+            if idempotency_key in data["orders"]:
+                return False
+            data["orders"][idempotency_key] = {
+                "client_order_id": client_order_id,
+                "status": "PREPARED",
+                "plan": plan,
+            }
+            self._write_atomic(data)
+            return True
+
+    def transition(self, idempotency_key, new_status, **metadata):
+        new_status = str(new_status).upper()
+        with self._lock:
+            data = self._read()
+            row = data["orders"].get(idempotency_key)
+            if row is None:
+                raise KeyError("Unknown order idempotency key")
+            current = row.get("status")
+            allowed = self.ALLOWED_TRANSITIONS.get(current, set())
+            if new_status not in allowed:
+                raise ValueError(f"Invalid order state transition: {current} -> {new_status}")
+            row["status"] = new_status
+            if metadata:
+                row.update(metadata)
+            self._write_atomic(data)
+            return dict(row)
+
+    def get(self, idempotency_key):
+        with self._lock:
+            row = self._read()["orders"].get(idempotency_key)
+            return dict(row) if row else None
