@@ -519,3 +519,157 @@ class OrderLedger:
         with self._lock:
             row = self._read()["orders"].get(idempotency_key)
             return dict(row) if row else None
+
+
+
+def assess_stop_loss_coverage(account_snapshot):
+    """Assess observable active stop-loss quantities without claiming linkage.
+
+    Toobit does not expose a position ID on algo TP/SL orders. Results are
+    aggregate comparisons by symbol + positionSide, not proof that a specific
+    stop protects a specific position or will fully execute after triggering.
+    """
+    if not isinstance(account_snapshot, dict) or account_snapshot.get("read_only") is not True:
+        return {"status": "ACCOUNT_SNAPSHOT_UNAVAILABLE", "positions": []}
+
+    positions = account_snapshot.get("positions")
+    if not isinstance(positions, list):
+        return {"status": "POSITION_DATA_UNAVAILABLE", "positions": []}
+
+    orders = account_snapshot.get("algo_open_orders")
+    if not isinstance(orders, list):
+        orders = [
+            row for row in (account_snapshot.get("open_orders") or [])
+            if isinstance(row, dict) and row.get("source") == "V2_ALGO"
+        ]
+
+    results = []
+    for position in positions:
+        if not isinstance(position, dict):
+            continue
+        symbol = str(position.get("symbol") or account_snapshot.get("symbol") or "").upper()
+        side = str(position.get("side") or position.get("positionSide") or "").upper()
+        quantity = _decimal(position.get("position"))
+        if side not in {"LONG", "SHORT"} or quantity is None or quantity <= 0:
+            results.append({
+                "symbol": symbol,
+                "position_side": side or "UNKNOWN",
+                "position_quantity": str(position.get("position", "")),
+                "status": "POSITION_DATA_INVALID",
+            })
+            continue
+
+        closing_side = "SELL" if side == "LONG" else "BUY"
+        matching = []
+        for order in orders:
+            if not isinstance(order, dict):
+                continue
+            if str(order.get("symbol", "")).upper() != symbol:
+                continue
+            if str(order.get("positionSide", "")).upper() != side:
+                continue
+            if str(order.get("side", "")).upper() != closing_side:
+                continue
+            if str(order.get("status", "")).upper() != "ORDER_NEW":
+                continue
+            if str(order.get("stopOrderType", "")).upper() != "STOP_LOSS":
+                continue
+            matching.append(order)
+
+        full_position_orders = [
+            order for order in matching
+            if _decimal(order.get("origQty")) == 0
+            and str(order.get("stopType", "FIXED_STOP")).upper() == "FIXED_STOP"
+        ]
+        fixed_sized_orders = [
+            order for order in matching
+            if (_decimal(order.get("origQty")) or Decimal("0")) > 0
+            and str(order.get("stopType", "FIXED_STOP")).upper() == "FIXED_STOP"
+        ]
+        trailing_orders = [
+            order for order in matching
+            if str(order.get("stopType", "")).upper() == "TRAILING_STOP"
+        ]
+        configured_fixed_qty = sum(
+            (_decimal(order.get("origQty")) or Decimal("0"))
+            for order in fixed_sized_orders
+        )
+
+        if full_position_orders:
+            status = "FULL_POSITION_STOP_PRESENT"
+        elif configured_fixed_qty == quantity:
+            status = "FIXED_STOP_QTY_MATCHES_POSITION"
+        elif configured_fixed_qty > quantity:
+            status = "FIXED_STOP_QTY_EXCEEDS_POSITION"
+        elif configured_fixed_qty > 0:
+            status = "FIXED_STOP_QTY_BELOW_POSITION"
+        elif trailing_orders:
+            status = "TRAILING_STOP_PRESENT_REVIEW_REQUIRED"
+        else:
+            status = "NO_ACTIVE_STOP_LOSS_FOUND"
+
+        results.append({
+            "symbol": symbol,
+            "position_side": side,
+            "position_quantity": str(quantity),
+            "closing_side": closing_side,
+            "active_fixed_stop_loss_quantity": str(configured_fixed_qty),
+            "fixed_stop_loss_orders": len(fixed_sized_orders),
+            "full_position_stop_orders": len(full_position_orders),
+            "trailing_stop_orders": len(trailing_orders),
+            "status": status,
+            "stop_order_ids": [
+                str(order.get("orderId")) for order in matching
+                if order.get("orderId") is not None
+            ],
+        })
+
+    return {
+        "status": "NO_OPEN_POSITION" if not results else "ASSESSED",
+        "positions": results,
+        "read_only": True,
+        "not_a_protection_guarantee": True,
+    }
+
+
+def format_stop_loss_coverage(assessment):
+    """Display stop-loss observations without overstating exchange guarantees."""
+    if not isinstance(assessment, dict):
+        return "⛑ بررسی حدضرر: اطلاعات معتبر دریافت نشد."
+
+    status = assessment.get("status")
+    if status == "ACCOUNT_SNAPSHOT_UNAVAILABLE":
+        return "⛑ بررسی حدضرر: تصویر فقط‌خواندنی حساب موجود نیست."
+    if status == "POSITION_DATA_UNAVAILABLE":
+        return "⛑ بررسی حدضرر: داده موقعیت‌ها نامعتبر یا ناقص است."
+    if status == "NO_OPEN_POSITION":
+        return "⛑ بررسی حدضرر: در لحظه دریافت داده، موقعیت بازی برای SOL گزارش نشده است."
+
+    labels = {
+        "POSITION_DATA_INVALID": "داده جهت یا مقدار موقعیت نامعتبر است؛ پوشش قابل ارزیابی نیست.",
+        "FULL_POSITION_STOP_PRESENT": "سفارش حدضرر تمام‌موقعیت (origQty=0) فعال دیده شد؛ مقدار قابل‌بستن در لحظه ماشه به وضعیت حساب بستگی دارد.",
+        "FIXED_STOP_QTY_MATCHES_POSITION": "مجموع مقدار حدضررهای ثابت فعال با مقدار موقعیت برابر است؛ این فقط تطابق عددی است، نه تضمین اجرا.",
+        "FIXED_STOP_QTY_EXCEEDS_POSITION": "مقدار حدضررهای ثابت فعال از مقدار موقعیت بیشتر است؛ احتمال سفارش‌های هم‌پوشان وجود دارد.",
+        "FIXED_STOP_QTY_BELOW_POSITION": "مقدار حدضررهای ثابت فعال از مقدار موقعیت کمتر است؛ بخشی از موقعیت ممکن است پوشش نداشته باشد.",
+        "TRAILING_STOP_PRESENT_REVIEW_REQUIRED": "فقط حدضرر دنبال‌کننده دیده شد؛ پارامترهای فعال‌سازی و callback باید جداگانه بررسی شوند.",
+        "NO_ACTIVE_STOP_LOSS_FOUND": "حدضرر فعالِ قابل‌شناسایی در فهرست سفارش‌های شرطی دیده نشد.",
+    }
+    lines = ["⛑ بررسی مشاهده‌ای حدضرر SOL"]
+    for row in assessment.get("positions", []):
+        side = row.get("position_side", "UNKNOWN")
+        lines.append(
+            f"• {side}: مقدار موقعیت {row.get('position_quantity', 'نامشخص')} قرارداد"
+        )
+        lines.append("  " + labels.get(row.get("status"), "وضعیت حدضرر نامشخص است."))
+        if row.get("status") not in {"POSITION_DATA_INVALID", "NO_ACTIVE_STOP_LOSS_FOUND"}:
+            lines.append(
+                f"  حدضرر ثابت فعال: {row.get('active_fixed_stop_loss_quantity', '0')} قرارداد"
+                f" | سفارش تمام‌موقعیت: {row.get('full_position_stop_orders', 0)}"
+                f" | دنبال‌کننده: {row.get('trailing_stop_orders', 0)}"
+            )
+    lines.extend([
+        "⚠️ Toobit سفارش شرطی را به شناسه یک موقعیت خاص متصل نمی‌کند؛ تطبیق فقط بر اساس نماد و سمت موقعیت است.",
+        "پس از فعال‌شدن حدضرر، وضعیت سفارش اجرایی، executedQty و مقدار باقی‌مانده موقعیت باید دوباره خوانده شود.",
+        "این گزارش فقط‌خواندنی است و هیچ سفارشی را ایجاد، اصلاح یا لغو نمی‌کند.",
+    ])
+    return "\\n".join(lines)
