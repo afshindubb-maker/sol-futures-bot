@@ -647,7 +647,7 @@ def save_diagnostics(data):
 # ---------------------------------------------------------------------------
 # Toobit market data
 # ---------------------------------------------------------------------------
-def get_candles(interval, symbol=TOOBIT_SYMBOL):
+def get_candles(interval, symbol=TOOBIT_SYMBOL, timeout=15, max_attempts=3):
     """Fetch candles and retain only fully closed intervals."""
     if interval not in INTERVAL_MS:
         raise ValueError(f"تایم‌فریم پشتیبانی‌نشده: {interval}")
@@ -664,8 +664,8 @@ def get_candles(interval, symbol=TOOBIT_SYMBOL):
             "endTime": end_time,
             "limit": 160,
         },
-        timeout=15,
-        max_attempts=3,
+        timeout=timeout,
+        max_attempts=max_attempts,
     )
 
     if not isinstance(data, list):
@@ -705,12 +705,12 @@ def get_candles(interval, symbol=TOOBIT_SYMBOL):
     return frame.tail(150).copy().reset_index(drop=True)
 
 
-def get_market_price(symbol=TOOBIT_SYMBOL):
+def get_market_price(symbol=TOOBIT_SYMBOL, timeout=15, max_attempts=3):
     ticker = request_json(
         TOOBIT_BASE + "/quote/v1/contract/ticker/price",
         params={"symbol": symbol},
-        timeout=15,
-        max_attempts=3,
+        timeout=timeout,
+        max_attempts=max_attempts,
     )
 
     if isinstance(ticker, list):
@@ -1066,7 +1066,7 @@ def _fetch_openmarket_open_interest(raw_symbol=OPENMARKET_SYMBOL):
             url,
             params=params,
             headers=headers,
-            timeout=15,
+            timeout=8 if raw_symbol != OPENMARKET_SYMBOL else 15,
         )
         response.raise_for_status()
         payload = response.json()
@@ -1384,7 +1384,7 @@ def _fetch_openmarket_cvd(raw_symbol=OPENMARKET_SYMBOL):
             "transform.normalize.quote": "USD",
         },
         headers=headers,
-        timeout=15,
+        timeout=8 if raw_symbol != OPENMARKET_SYMBOL else 15,
     )
     response.raise_for_status()
     payload = response.json()
@@ -2779,11 +2779,11 @@ def analyze_market():
             "1h": executor.submit(get_candles, "1h"),
         }
         btc_candle_futures = {
-            timeframe: executor.submit(get_candles, timeframe, TOOBIT_BTC_SYMBOL)
+            timeframe: executor.submit(get_candles, timeframe, TOOBIT_BTC_SYMBOL, 8, 1)
             for timeframe in ("5m", "15m", "1h")
         }
         price_future = executor.submit(get_market_price)
-        btc_price_future = executor.submit(get_market_price, TOOBIT_BTC_SYMBOL)
+        btc_price_future = executor.submit(get_market_price, TOOBIT_BTC_SYMBOL, 8, 1)
         oi_future = executor.submit(get_openmarket_open_interest)
         cvd_future = executor.submit(get_openmarket_cvd)
         btc_oi_future = executor.submit(
