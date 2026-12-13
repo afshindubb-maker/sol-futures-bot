@@ -3799,6 +3799,10 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "برای ثبت فرصت فرضی کامل نبود."
             )
 
+        leverage_plan = data.get("leverage_plan") or {}
+        if leverage_plan.get("status") == "CALCULATED":
+            message += "\n━━━━━━━━━━━━━━\n" + format_leverage_plan(leverage_plan)
+
         await _reply_in_chunks(update.message, message, reply_markup=MAIN_MENU)
     except Exception:
         logger.exception("analysis_error")
