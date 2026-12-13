@@ -683,17 +683,18 @@ def format_stop_loss_coverage(assessment):
             f"• {side}: مقدار موقعیت {row.get('position_quantity', 'نامشخص')} قرارداد"
         )
         lines.append("  " + labels.get(row.get("status"), "وضعیت حدضرر نامشخص است."))
-        if row.get("status") not in {"POSITION_DATA_INVALID", "NO_ACTIVE_STOP_LOSS_FOUND"}:
+        if row.get("status") != "POSITION_DATA_INVALID":
+            if row.get("status") != "NO_ACTIVE_STOP_LOSS_FOUND":
+                lines.append(
+                    f"  حدضرر ثابت فعال: {row.get('active_fixed_stop_loss_quantity', '0')} قرارداد"
+                    f" | سفارش تمام‌موقعیت: {row.get('full_position_stop_orders', 0)}"
+                    f" | دنبال‌کننده: {row.get('trailing_stop_orders', 0)}"
+                )
             lines.append(
-                f"  حدضرر ثابت فعال: {row.get('active_fixed_stop_loss_quantity', '0')} قرارداد"
-                f" | سفارش تمام‌موقعیت: {row.get('full_position_stop_orders', 0)}"
-                f" | دنبال‌کننده: {row.get('trailing_stop_orders', 0)}"
+                f"  حدسودهای فعال: {row.get('active_take_profit_orders', 0)} سفارش"
+                f" | مقدار مشخص‌شده: {row.get('active_take_profit_quantity', '0')} قرارداد"
+                f" | تمام‌موقعیت: {row.get('full_position_take_profit_orders', 0)}"
             )
-        lines.append(
-            f"  حدسودهای فعال: {row.get('active_take_profit_orders', 0)} سفارش"
-            f" | مقدار مشخص‌شده: {row.get('active_take_profit_quantity', '0')} قرارداد"
-            f" | تمام‌موقعیت: {row.get('full_position_take_profit_orders', 0)}"
-        )
     lines.extend([
         "⚠️ Toobit سفارش شرطی را به شناسه یک موقعیت خاص متصل نمی‌کند؛ تطبیق فقط بر اساس نماد و سمت موقعیت است.",
         "پس از فعال‌شدن حدضرر، وضعیت سفارش اجرایی، executedQty و مقدار باقی‌مانده موقعیت باید دوباره خوانده شود.",
