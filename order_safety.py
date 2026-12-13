@@ -110,6 +110,28 @@ def _round_price(price, tick_size, round_up):
     return _ceil_step(price, tick_size) if round_up else _floor_step(price, tick_size)
 
 
+def _common_quantity_step(first, second):
+    """Find the smallest exact increment satisfying both decimal constraints."""
+    first = _decimal(first)
+    second = _decimal(second)
+    if first is None or first <= 0:
+        raise ValueError("LOT_SIZE step must be positive")
+    if second is None or second <= 0:
+        return first
+
+    places = max(
+        0,
+        -first.as_tuple().exponent,
+        -second.as_tuple().exponent,
+    )
+    scale = Decimal(10) ** places
+    first_int = int(first * scale)
+    second_int = int(second * scale)
+    if first_int <= 0 or second_int <= 0:
+        raise ValueError("Quantity precision steps are invalid")
+    return Decimal(math.lcm(first_int, second_int)) / scale
+
+
 def _fmt_decimal(value):
     text = format(value, "f")
     if "." in text:
@@ -259,8 +281,9 @@ def build_paper_order_plan(
     target_notional = min(risk_based_notional, margin_cap_notional)
     desired_underlying = target_notional / entry
     desired_contracts = desired_underlying / multiplier
-    quantity_step = max(step_contracts, min_trade_precision)
-    if quantity_step <= 0:
+    try:
+        quantity_step = _common_quantity_step(step_contracts, min_trade_precision)
+    except ValueError:
         return {"status": "INVALID_CONTRACT_SPEC"}
     contracts = _floor_step(desired_contracts, quantity_step)
 
@@ -275,8 +298,9 @@ def build_paper_order_plan(
         contracts = _floor_step(max_contracts, quantity_step)
     underlying_qty = contracts * multiplier
     notional = underlying_qty * entry
-    if notional < min_notional:
-        return {"status": "BELOW_MINIMUM_NOTIONAL", "notional_usdt": _fmt_decimal(notional)}
+    # This preview submits contract quantity, not valueQuantity. Toobit's
+    # MIN_NOTIONAL filter applies to valueQuantity; quantity orders are checked
+    # against LOT_SIZE and minTradePrecision above.
     required_margin = notional / leverage
     if required_margin > available * margin_usage_pct / Decimal("100"):
         return {"status": "MARGIN_CAP_EXCEEDED"}
@@ -318,18 +342,21 @@ def build_paper_order_plan(
         "idempotency_key": identity,
         "client_order_id": client_id,
         "exchange_order_preview": {
+            # Matches the documented v2 regular-order shape. This is a local
+            # preview only; no request is sent to Toobit.
             "symbol": contract_spec["symbol"],
-            "side": side,
-            "type": "LIMIT",
-            "quantity": _fmt_decimal(contracts),
-            "priceType": "MARKET",
+            "side": "BUY" if direction == "LONG" else "SELL",
+            "positionSide": direction,
+            "type": "MARKET",
             "newClientOrderId": client_id,
-            "stopLoss": _fmt_decimal(stop),
+            "quantity": _fmt_decimal(contracts),
             "takeProfit": _fmt_decimal(tp1),
-            "slTriggerBy": "MARK_PRICE",
             "tpTriggerBy": "MARK_PRICE",
-            "slOrderType": "MARKET",
             "tpOrderType": "MARKET",
+            "stopLoss": _fmt_decimal(stop),
+            "slTriggerBy": "MARK_PRICE",
+            "slOrderType": "MARKET",
+            "category": "USDT",
         },
         "secondary_targets_require_exit_allocation": True,
         "live_submission_allowed": False,
