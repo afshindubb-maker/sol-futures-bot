@@ -71,6 +71,25 @@ class ToobitAccountTests(unittest.TestCase):
         self.assertNotIn("SECRET_SHOULD_NOT_APPEAR", str(caught.exception))
         self.assertNotIn("sensitive full URL", str(caught.exception))
 
+    @patch("toobit_account.signed_get")
+    def test_open_algo_orders_uses_v2_signed_read_only_endpoint(self, signed_get_mock):
+        from toobit_account import fetch_open_algo_orders
+
+        signed_get_mock.return_value = {
+            "code": 200,
+            "msg": "success",
+            "data": [{"symbol": "SOL-SWAP-USDT", "orderId": "900", "status": "ORDER_NEW"}],
+        }
+        rows = fetch_open_algo_orders(
+            "SOL-SWAP-USDT", "STOP_PROFIT_LOSS",
+            api_key="read-key", api_secret="read-secret",
+        )
+        self.assertEqual(len(rows), 1)
+        args, kwargs = signed_get_mock.call_args
+        self.assertEqual(args[0], "/api/v2/futures/open-algo-orders")
+        self.assertIn(("stopCategory", "STOP_PROFIT_LOSS"), args[1])
+        self.assertIn(("category", "USDT"), args[1])
+
     @patch("toobit_account.fetch_futures_balance")
     @patch("toobit_account.fetch_positions")
     @patch("toobit_account.fetch_account_leverage")
