@@ -14,8 +14,17 @@ class RiskManagementTests(unittest.TestCase):
             {"level": 2, "quantity": "20000", "maintainMargin": "0.01", "maxLeverage": 50},
         ])
 
-    def test_parses_exchange_maximum_without_hardcoding(self):
-        self.assertEqual(self.limits["exchange_max_leverage"], 100)
+    def test_uses_lowest_public_tier_ceiling_without_hardcoding(self):
+        self.assertEqual(self.limits["exchange_max_leverage"], 50)
+        self.assertEqual(self.limits["public_max_tier_leverage"], 100)
+        self.assertEqual(
+            self.limits["tier_limit_method"],
+            "CONSERVATIVE_LOWEST_PUBLIC_TIER_CEILING",
+        )
+        self.assertEqual(
+            self.limits["risk_limit_scope"],
+            "PUBLIC_NON_WHITELIST_RISK_TABLE",
+        )
         self.assertEqual(self.limits["conservative_maintenance_margin_rate"], 0.01)
 
     def test_btc_conflict_reduces_recommendation_not_exchange_ceiling(self):
@@ -26,8 +35,8 @@ class RiskManagementTests(unittest.TestCase):
             risk_limits=self.limits,
         )
         self.assertEqual(plan["status"], "CALCULATED")
-        self.assertEqual(plan["exchange_max_leverage"], 100)
-        self.assertLess(plan["recommended_leverage"], 100)
+        self.assertEqual(plan["exchange_max_leverage"], 50)
+        self.assertLessEqual(plan["recommended_leverage"], 50)
         self.assertFalse(plan["execution_enabled"])
 
     def test_supportive_btc_and_strong_trend_keep_more_leverage_than_conflict(self):
@@ -83,7 +92,8 @@ class RiskManagementTests(unittest.TestCase):
             risk_limits=self.limits,
         )
         rendered = format_leverage_plan(plan)
-        self.assertIn("سقف فعلی", rendered)
+        self.assertIn("سقف محافظه‌کارانه", rendered)
+        self.assertIn("جدول عمومی", rendered)
         self.assertIn("بدون تغییر حساب", rendered)
 
 
