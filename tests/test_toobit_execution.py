@@ -256,6 +256,26 @@ class ToobitExecutionTests(unittest.TestCase):
         self.assertIn(("leverage", 8), kwargs["data"])
         self.assertIn(("category", "USDT"), kwargs["data"])
 
+    def test_leverage_change_is_noop_when_already_configured(self):
+        snapshot = dict(
+            self.account,
+            leverage={"symbolId": "SOL-SWAP-USDT", "leverage": "8"},
+        )
+        with self._enable_live_gates():
+            result = self.client.apply_recommended_leverage(
+                symbol="SOL-SWAP-USDT",
+                leverage_plan={
+                    "status": "CALCULATED",
+                    "recommended_leverage": 8,
+                    "exchange_max_leverage": 20,
+                },
+                account_snapshot=snapshot,
+                live_authorized=True,
+            )
+        self.assertEqual(result["status"], "LEVERAGE_ALREADY_CONFIGURED")
+        self.assertFalse(result["exchange_request_sent"])
+        self.session.post.assert_not_called()
+
     def test_leverage_change_blocked_when_account_has_position(self):
         with self._enable_live_gates():
             with self.assertRaises(ValueError):
