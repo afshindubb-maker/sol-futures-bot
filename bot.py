@@ -39,6 +39,7 @@ from telegram.error import InvalidToken
 
 from market_intelligence import append_market_intelligence_csv, build_market_intelligence, format_market_intelligence
 from cross_market import format_bitcoin_context, summarize_bitcoin_context
+from risk_management import format_leverage_plan, parse_risk_limits, recommend_leverage
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +197,10 @@ OPENMARKET_SYMBOL = "SOLUSDT"
 OPENMARKET_BTC_SYMBOL = "BTCUSDT"
 OPENMARKET_INTERVAL = "FIVE_MINUTES"
 OPENMARKET_INTERVAL_SECONDS = 300
+
+# Exchange risk tiers are public data; cache briefly to avoid adding latency.
+TOOBIT_RISK_LIMITS_CACHE = {"symbol": None, "timestamp": 0.0, "data": None}
+TOOBIT_RISK_LIMITS_LOCK = threading.Lock()
 
 # ADX thresholds are separate so they can be tuned independently later.
 # Entry requires sufficient trend strength on BOTH the 5m and 15m charts.
@@ -730,6 +735,34 @@ def get_market_price(symbol=TOOBIT_SYMBOL, timeout=15, max_attempts=3):
     if not math.isfinite(price) or price <= 0:
         raise ValueError("قیمت دریافتی نامعتبر است")
     return price
+
+
+def get_toobit_risk_limits(symbol=TOOBIT_SYMBOL):
+    """Fetch and briefly cache the live maximum leverage/risk tiers from Toobit."""
+    now = time.time()
+    with TOOBIT_RISK_LIMITS_LOCK:
+        cached = TOOBIT_RISK_LIMITS_CACHE
+        if (
+            cached.get("symbol") == symbol
+            and cached.get("data") is not None
+            and now - cached.get("timestamp", 0.0) < 300
+        ):
+            return dict(cached["data"])
+
+    payload = request_json(
+        TOOBIT_BASE + "/api/v1/futures/riskLimits",
+        params={"symbol": symbol},
+        timeout=8,
+        max_attempts=1,
+    )
+    parsed = parse_risk_limits(payload)
+    with TOOBIT_RISK_LIMITS_LOCK:
+        TOOBIT_RISK_LIMITS_CACHE.update({
+            "symbol": symbol,
+            "timestamp": time.time(),
+            "data": dict(parsed),
+        })
+    return parsed
 
 
 def get_toobit_order_book():
@@ -2794,6 +2827,7 @@ def analyze_market():
         )
         order_book_future = executor.submit(get_toobit_order_book)
         recent_trades_future = executor.submit(get_toobit_recent_trades)
+        risk_limits_future = executor.submit(get_toobit_risk_limits, TOOBIT_SYMBOL)
 
         price = price_future.result()
         vwap_future = executor.submit(get_toobit_daily_vwap, price)
@@ -2847,6 +2881,12 @@ def analyze_market():
             btc_cvd_data = btc_cvd_future.result()
         except Exception as error:
             logger.warning("openmarket_btc_cvd_unavailable error_type=%s", type(error).__name__)
+
+        risk_limits_data = None
+        try:
+            risk_limits_data = risk_limits_future.result()
+        except Exception as error:
+            logger.warning("toobit_risk_limits_unavailable error_type=%s", type(error).__name__)
 
         order_book_data = None
         recent_trades_data = None
@@ -3250,6 +3290,34 @@ def analyze_market():
         if verified_news_conflict and not news_context["block_entries"]:
             result["news_block_reason"] = "خبر مهمِ تأییدشده با جهت ورود تکنیکال تعارض دارد."
         result["direction"] = "WAIT_NEWS"
+
+    # Dynamic leverage is a research/planning output only. The live exchange
+    # ceiling is read from riskLimits; no account setting or order is changed.
+    try:
+        try:
+            configured_equity = float(os.getenv("TRADING_EQUITY_USDT", ""))
+        except (TypeError, ValueError):
+            configured_equity = None
+        try:
+            configured_risk_pct = float(os.getenv("TRADING_RISK_BUDGET_PCT", "0.5"))
+        except (TypeError, ValueError):
+            configured_risk_pct = 0.5
+        result["leverage_plan"] = recommend_leverage(
+            direction=result.get("direction"),
+            price=price,
+            atr=atr,
+            long_score=long_score,
+            short_score=short_score,
+            adx_5m=float(a["adx"]),
+            adx_15m=float(b["adx"]),
+            btc_context=btc_context,
+            risk_limits=risk_limits_data,
+            equity_usdt=configured_equity,
+            risk_budget_pct=configured_risk_pct,
+        )
+    except Exception as error:
+        logger.warning("dynamic_leverage_plan_failed error_type=%s", type(error).__name__)
+        result["leverage_plan"] = {"status": "CALCULATION_ERROR"}
 
     with LATEST_ANALYSIS_LOCK:
         global LATEST_ANALYSIS
