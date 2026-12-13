@@ -143,7 +143,7 @@ def summarize_bitcoin_context(
         "sol_alignment": relation,
         "oi": {
             "available": bool(oi),
-            "change_pct": _number_or_none(oi.get("change_oi_sol_pct")),
+            "change_pct": _number_or_none(oi.get("change_oi_raw_pct", oi.get("change_oi_sol_pct"))),
             "interval_bias": oi.get("interval_bias"),
             "rising_intervals": oi.get("rising_intervals"),
             "falling_intervals": oi.get("falling_intervals"),
