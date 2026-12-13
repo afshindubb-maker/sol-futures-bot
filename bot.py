@@ -4359,7 +4359,50 @@ def build_shadow_summary(path=SHADOW_FILE):
     else:
         lines.append("• داده‌ای موجود نیست")
 
+    # BTC context is stored on new Shadow candidates so its observed effect
+    # can be measured separately from the unchanged SOL entry rules.
+    btc_bias_labels = {
+        "BULLISH": "BTC صعودی",
+        "BEARISH": "BTC نزولی",
+        "MIXED": "BTC ترکیبی",
+        "UNAVAILABLE": "BTC ناموجود/قدیمی",
+    }
     lines.extend([
+        "━━━━━━━━━━━━━━",
+        "₿ بررسی زمینه BTC روی موج‌ها (میانگین ۶۰ دقیقه‌ای خالص):",
+    ])
+    for btc_bias, label in btc_bias_labels.items():
+        subset = [
+            row for row in anchors
+            if (row.get("btc_bias") or "UNAVAILABLE") == btc_bias
+        ]
+        measured = [
+            row for row in subset
+            if row.get("outcome_60m") in ("POSITIVE", "NEGATIVE", "FLAT")
+        ]
+        net_values = []
+        for row in measured:
+            try:
+                value = float(row.get("return_60m_net_pct", ""))
+                if not math.isfinite(value):
+                    raise ValueError
+            except (TypeError, ValueError):
+                try:
+                    value = float(row.get("return_60m_pct", "")) - _shadow_cost_for_row(row)
+                except (TypeError, ValueError):
+                    continue
+            if math.isfinite(value):
+                net_values.append(value)
+        average = _shadow_average(net_values)
+        wins = sum(value > 0 for value in net_values)
+        lines.append(
+            f"• {label}: موج {len(subset)} | تکمیل ۶۰m {len(measured)} | "
+            f"مثبت خالص {wins} | میانگین خالص {average:+.3f}%"
+            if average is not None
+            else f"• {label}: موج {len(subset)} | هنوز نتیجه ۶۰ دقیقه‌ای کافی نیست"
+        )
+    lines.extend([
+        "اطلاعات BTC فقط برای نامزدهای جدید موجود است؛ رکوردهای قدیمی بدون زمینه BTC در گروه ناموجود شمرده می‌شوند.",
         "━━━━━━━━━━━━━━",
         f"💸 فرض پیش‌فرض هزینه رفت‌وبرگشت نامزدهای جدید: {SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT:.3f}%",
         "هزینه فرضی هر نامزد هنگام ثبت ذخیره می‌شود؛ این عدد نرخ تأییدشده حساب Toobit نیست و با متغیر SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT قابل تنظیم است.",
