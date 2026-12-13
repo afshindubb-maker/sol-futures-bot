@@ -371,7 +371,7 @@ def format_trigger_execution_report(result):
     lines.append(
         "این گزارش فقط‌خواندنی است؛ وضعیت ORDER_FILLED به‌تنهایی به معنی اجرای کامل نیست."
     )
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 def fetch_account_snapshot(symbol, **auth):
