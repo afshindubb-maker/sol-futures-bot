@@ -2752,16 +2752,27 @@ async def news_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # Main multi-timeframe analysis with daily VWAP confirmation
 # ---------------------------------------------------------------------------
 def analyze_market():
-    """Combine Toobit technicals/VWAP with OpenMarket OI and CVD confirmation."""
-    with ThreadPoolExecutor(max_workers=9) as executor:
+    """Analyze SOL and add Bitcoin context without changing existing SOL entry gates."""
+    with ThreadPoolExecutor(max_workers=16) as executor:
         candle_futures = {
             "5m": executor.submit(get_candles, "5m"),
             "15m": executor.submit(get_candles, "15m"),
             "1h": executor.submit(get_candles, "1h"),
         }
+        btc_candle_futures = {
+            timeframe: executor.submit(get_candles, timeframe, TOOBIT_BTC_SYMBOL)
+            for timeframe in ("5m", "15m", "1h")
+        }
         price_future = executor.submit(get_market_price)
+        btc_price_future = executor.submit(get_market_price, TOOBIT_BTC_SYMBOL)
         oi_future = executor.submit(get_openmarket_open_interest)
         cvd_future = executor.submit(get_openmarket_cvd)
+        btc_oi_future = executor.submit(
+            get_openmarket_open_interest, False, OPENMARKET_BTC_SYMBOL
+        )
+        btc_cvd_future = executor.submit(
+            get_openmarket_cvd, False, OPENMARKET_BTC_SYMBOL
+        )
         order_book_future = executor.submit(get_toobit_order_book)
         recent_trades_future = executor.submit(get_toobit_recent_trades)
 
@@ -2773,8 +2784,25 @@ def analyze_market():
         }
         vwap_data = vwap_future.result()
 
-        # OpenMarket failures must not erase the Toobit technical analysis,
-        # but missing confirmation data must never permit an entry signal.
+        # BTC is an additional reference market. Its failure is reported but
+        # never silently converted into a SOL signal or used to bypass SOL gates.
+        btc_frames = {}
+        for timeframe, future in btc_candle_futures.items():
+            try:
+                btc_frames[timeframe] = indicators(future.result())
+            except Exception as error:
+                logger.warning(
+                    "toobit_btc_candles_unavailable timeframe=%s error_type=%s",
+                    timeframe, type(error).__name__,
+                )
+        try:
+            btc_price = btc_price_future.result()
+        except Exception as error:
+            btc_price = None
+            logger.warning("toobit_btc_price_unavailable error_type=%s", type(error).__name__)
+
+        # Existing SOL OI/CVD are still mandatory for a SOL entry. BTC OI/CVD
+        # are supplemental context only and never replace SOL confirmations.
         oi_data = None
         cvd_data = None
         oi_error = None
@@ -2789,6 +2817,17 @@ def analyze_market():
         except Exception as error:
             cvd_error = type(error).__name__
             logger.warning("openmarket_cvd_unavailable error_type=%s", cvd_error)
+
+        btc_oi_data = None
+        btc_cvd_data = None
+        try:
+            btc_oi_data = btc_oi_future.result()
+        except Exception as error:
+            logger.warning("openmarket_btc_oi_unavailable error_type=%s", type(error).__name__)
+        try:
+            btc_cvd_data = btc_cvd_future.result()
+        except Exception as error:
+            logger.warning("openmarket_btc_cvd_unavailable error_type=%s", type(error).__name__)
 
         order_book_data = None
         recent_trades_data = None
