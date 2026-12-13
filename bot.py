@@ -48,8 +48,10 @@ from toobit_account import (
 )
 from order_safety import (
     OrderLedger,
+    assess_stop_loss_coverage,
     build_paper_order_plan,
     format_paper_order_plan,
+    format_stop_loss_coverage,
     parse_contract_spec,
 )
 
@@ -3654,6 +3656,8 @@ async def account_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         snapshot = await asyncio.to_thread(fetch_account_snapshot, TOOBIT_SYMBOL)
         report = format_account_snapshot(snapshot)
+        protection = assess_stop_loss_coverage(snapshot)
+        report += "\\n\\n" + format_stop_loss_coverage(protection)
         await waiting.edit_text(report)
     except ToobitAccountError as error:
         logger.warning("toobit_account_read_failed error_type=%s", type(error).__name__)
