@@ -138,6 +138,7 @@ class ResearchIsolationTests(unittest.TestCase):
                 "news_fresh": True,
                 "news_bias": "BULLISH",
                 "news_verified_bias": "BULLISH",
+                "btc_market_context": {"bias": "BULLISH", "sol_alignment": "BTC_SUPPORTS_SOL"},
             },
         )
         self.assertTrue(result["research_only"])
@@ -147,6 +148,9 @@ class ResearchIsolationTests(unittest.TestCase):
         self.assertIn("EXISTING_OI_CVD", result["signal_consistency"]["confirmations"])
         self.assertIn("VERIFIED_NEWS", result["signal_consistency"]["confirmations"])
         self.assertIn("signal_consistency", result)
+        self.assertEqual(
+            result["existing_context"]["btc_market_context"]["bias"], "BULLISH"
+        )
         self.assertEqual(
             result["empirical_expectancy"]["status"],
             "INSUFFICIENT_INDEPENDENT_OUTCOME_DATA",
