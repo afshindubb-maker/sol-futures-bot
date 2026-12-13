@@ -261,6 +261,9 @@ class OrderSafetyTests(unittest.TestCase):
         self.assertEqual(row["status"], "FIXED_STOP_QTY_MATCHES_POSITION")
         self.assertEqual(row["active_fixed_stop_loss_quantity"], "2")
         self.assertEqual(row["stop_order_ids"], ["sl-1"])
+        self.assertEqual(row["active_take_profit_orders"], 1)
+        self.assertEqual(row["active_take_profit_quantity"], "2")
+        self.assertEqual(row["take_profit_order_ids"], ["tp-1"])
         self.assertTrue(report["not_a_protection_guarantee"])
         rendered = format_stop_loss_coverage(report)
         self.assertIn("تطابق عددی", rendered)
@@ -317,6 +320,22 @@ class OrderSafetyTests(unittest.TestCase):
         self.assertEqual(row["status"], "TRAILING_STOP_PRESENT_REVIEW_REQUIRED")
         self.assertEqual(row["active_fixed_stop_loss_quantity"], "0")
         self.assertEqual(row["trailing_stop_orders"], 1)
+
+    def test_missing_stop_loss_still_reports_active_take_profit(self):
+        snapshot = {
+            "read_only": True,
+            "symbol": "SOL-SWAP-USDT",
+            "positions": [{"symbol": "SOL-SWAP-USDT", "side": "LONG", "position": "1"}],
+            "algo_open_orders": [{
+                "symbol": "SOL-SWAP-USDT", "positionSide": "LONG",
+                "side": "SELL", "status": "ORDER_NEW",
+                "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP",
+                "origQty": "1", "orderId": "tp-2",
+            }],
+        }
+        report = format_stop_loss_coverage(assess_stop_loss_coverage(snapshot))
+        self.assertIn("حدضرر فعال", report)
+        self.assertIn("حدسودهای فعال: 1 سفارش", report)
 
     def test_stop_loss_assessment_requires_trusted_read_only_snapshot(self):
         self.assertEqual(
