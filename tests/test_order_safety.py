@@ -4,7 +4,10 @@ import tempfile
 import unittest
 from decimal import Decimal
 
-from order_safety import (\n    OrderLedger, assess_stop_loss_coverage, build_paper_order_plan,\n    format_stop_loss_coverage, parse_contract_spec,\n)
+from order_safety import (
+    OrderLedger, assess_stop_loss_coverage, build_paper_order_plan,
+    format_stop_loss_coverage, parse_contract_spec,
+)
 
 
 class OrderSafetyTests(unittest.TestCase):
