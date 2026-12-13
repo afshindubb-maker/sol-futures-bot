@@ -221,6 +221,19 @@ class ToobitExecutionClient:
         exchange_ceiling = int(leverage_plan.get("exchange_max_leverage", 0))
         if recommended < 1 or exchange_ceiling < 1 or recommended > exchange_ceiling:
             raise ValueError("Recommended leverage is outside the current conservative ceiling")
+        current_leverage_row = account_snapshot.get("leverage")
+        try:
+            current_leverage = int(float(current_leverage_row.get("leverage")))
+        except (AttributeError, TypeError, ValueError):
+            raise ValueError("Current SOL account leverage is unavailable") from None
+        if current_leverage == recommended:
+            return {
+                "status": "LEVERAGE_ALREADY_CONFIGURED",
+                "symbol": symbol,
+                "leverage": current_leverage,
+                "exchange_request_sent": False,
+                "read_back_required": False,
+            }
 
         try:
             data = self._post_form(
