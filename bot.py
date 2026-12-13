@@ -4528,7 +4528,7 @@ def main():
     )
     app.job_queue.run_repeating(
         automatic_check,
-        interval=300,
+        interval=60,  # Recheck every minute; indicators still use closed 5m candles.
         first=10,
     )
 
