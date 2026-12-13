@@ -701,3 +701,162 @@ def format_stop_loss_coverage(assessment):
         "این گزارش فقط‌خواندنی است و هیچ سفارشی را ایجاد، اصلاح یا لغو نمی‌کند.",
     ])
     return "\n".join(lines)
+
+
+
+def assess_attached_order_protection(plan, account_snapshot, executed_qty):
+    """Match active attached TP/SL fields to a just-filled order preview.
+
+    Toobit does not expose a parent-order ID on attached TP/SL entries. This
+    therefore verifies only symbol, positionSide, closing side, order type,
+    trigger price, active state and quantity. It is not proof of linkage.
+    """
+    if not isinstance(plan, dict) or plan.get("status") != "PAPER_READY":
+        return {"status": "INVALID_ORDER_PLAN", "read_only": True}
+    if not isinstance(account_snapshot, dict) or account_snapshot.get("read_only") is not True:
+        return {"status": "ACCOUNT_SNAPSHOT_UNAVAILABLE", "read_only": True}
+
+    try:
+        filled = _decimal(executed_qty)
+        expected_stop = _decimal(plan.get("stop_loss"))
+        expected_tp = _decimal(plan.get("take_profit_1"))
+    except Exception:
+        filled = expected_stop = expected_tp = None
+    if filled is None or filled <= 0:
+        return {"status": "ENTRY_NOT_FILLED", "executed_qty": str(executed_qty), "read_only": True}
+    if expected_stop is None or expected_tp is None or expected_stop <= 0 or expected_tp <= 0:
+        return {"status": "INVALID_PROTECTIVE_PRICES", "read_only": True}
+
+    symbol = str(plan.get("symbol", "")).upper()
+    direction = str(plan.get("direction", "")).upper()
+    if not symbol or direction not in {"LONG", "SHORT"}:
+        return {"status": "INVALID_ORDER_IDENTITY", "read_only": True}
+    position_side = direction
+    closing_side = "SELL" if direction == "LONG" else "BUY"
+
+    orders = account_snapshot.get("algo_open_orders")
+    if not isinstance(orders, list):
+        orders = [
+            row for row in (account_snapshot.get("open_orders") or [])
+            if isinstance(row, dict) and row.get("source") == "V2_ALGO"
+        ]
+
+    relevant = []
+    for order in orders:
+        if not isinstance(order, dict):
+            continue
+        if str(order.get("symbol", "")).upper() != symbol:
+            continue
+        if str(order.get("positionSide", "")).upper() != position_side:
+            continue
+        if str(order.get("side", "")).upper() != closing_side:
+            continue
+        if str(order.get("status", "")).upper() != "ORDER_NEW":
+            continue
+        if str(order.get("stopType", "FIXED_STOP")).upper() != "FIXED_STOP":
+            continue
+        relevant.append(order)
+
+    def evaluate(order_kind, trigger, expected_qty):
+        same_kind = [
+            row for row in relevant
+            if str(row.get("stopOrderType", "")).upper() == order_kind
+        ]
+        price_matches = [
+            row for row in same_kind
+            if _decimal(row.get("stopPrice")) == trigger
+        ]
+        quantity_matches = [
+            row for row in price_matches
+            if (
+                _decimal(row.get("origQty")) == 0
+                or _decimal(row.get("origQty")) == expected_qty
+            )
+        ]
+        return {
+            "status": (
+                "MATCHED" if len(quantity_matches) == 1
+                else "AMBIGUOUS" if len(quantity_matches) > 1
+                else "QUANTITY_MISMATCH" if price_matches
+                else "MISSING"
+            ),
+            "active_candidates": len(same_kind),
+            "price_matches": len(price_matches),
+            "matching_orders": len(quantity_matches),
+            "order_ids": [
+                str(row.get("orderId")) for row in quantity_matches
+                if row.get("orderId") is not None
+            ],
+            "observed_quantities": [
+                str(row.get("origQty")) for row in price_matches
+            ],
+            "expected_trigger_price": str(trigger),
+            "expected_executed_quantity": str(expected_qty),
+        }
+
+    stop = evaluate("STOP_LOSS", expected_stop, filled)
+    take_profit = evaluate("TAKE_PROFIT", expected_tp, filled)
+    if stop["status"] == "MATCHED" and take_profit["status"] == "MATCHED":
+        overall = "BOTH_ATTACHED_ORDERS_OBSERVED"
+    elif stop["status"] == "MATCHED":
+        overall = "STOP_LOSS_MATCHED_TAKE_PROFIT_UNCONFIRMED"
+    elif take_profit["status"] == "MATCHED":
+        overall = "TAKE_PROFIT_MATCHED_STOP_LOSS_UNCONFIRMED"
+    else:
+        overall = "PROTECTIVE_ORDERS_UNCONFIRMED"
+
+    return {
+        "status": overall,
+        "symbol": symbol,
+        "position_side": position_side,
+        "executed_quantity": str(filled),
+        "stop_loss": stop,
+        "take_profit": take_profit,
+        "read_only": True,
+        "not_a_protection_guarantee": True,
+        "parent_order_link_available": False,
+    }
+
+
+def format_attached_order_protection(assessment):
+    """Present observed attached orders without claiming guaranteed protection."""
+    if not isinstance(assessment, dict) or assessment.get("read_only") is not True:
+        status = assessment.get("status") if isinstance(assessment, dict) else "INVALID"
+        messages = {
+            "ENTRY_NOT_FILLED": "سفارش ورود هنوز مقدار اجرای مثبت ندارد؛ انتظار تأیید TP/SL زود است.",
+            "ACCOUNT_SNAPSHOT_UNAVAILABLE": "تصویر فقط‌خواندنی سفارش‌های شرطی موجود نیست.",
+            "INVALID_ORDER_PLAN": "پیش‌نمایش سفارش معتبر نیست.",
+            "INVALID_PROTECTIVE_PRICES": "قیمت حدضرر یا هدف اول معتبر نیست.",
+        }
+        return "⛑ تأیید TP/SL پس از ورود\n" + messages.get(status, "تأیید سفارش‌های حفاظتی ممکن نشد.")
+
+    def line(label, detail):
+        labels = {
+            "MATCHED": "فعال و با قیمت و مقدار مورد انتظار هم‌خوان",
+            "MISSING": "سفارش فعال منطبق پیدا نشد",
+            "QUANTITY_MISMATCH": "قیمت ماشه منطبق است اما مقدار سفارش با اجرای واقعی برابر نیست",
+            "AMBIGUOUS": "چند سفارش فعال منطبق پیدا شد؛ ارتباط یکتا مشخص نیست",
+        }
+        return (
+            f"• {label}: {labels.get(detail.get('status'), 'تأیید نشده')}\n"
+            f"  قیمت ماشه مورد انتظار: {detail.get('expected_trigger_price', 'نامشخص')}\n"
+            f"  مقدار اجرای ورودی: {detail.get('expected_executed_quantity', 'نامشخص')} قرارداد\n"
+            f"  شناسه‌های منطبق: {', '.join(detail.get('order_ids', [])) or 'ندارد'}"
+        )
+
+    lines = [
+        "⛑ بررسی TP/SL ضمیمه‌شده پس از اجرای ورود",
+        f"قرارداد: {assessment.get('symbol', 'نامشخص')} | جهت: {assessment.get('position_side', 'نامشخص')}",
+        f"مقدار ورود واقعاً اجراشده: {assessment.get('executed_quantity', 'نامشخص')} قرارداد",
+        line("حدضرر", assessment.get("stop_loss") or {}),
+        line("هدف اول", assessment.get("take_profit") or {}),
+    ]
+    if assessment.get("status") == "BOTH_ATTACHED_ORDERS_OBSERVED":
+        lines.append("✅ هر دو سفارش شرطی فعال با قیمت و مقدار مورد انتظار مشاهده شدند.")
+    else:
+        lines.append("⚠️ حداقل یکی از سفارش‌های حفاظتی هنوز تأیید نشده است؛ ورود را محافظت‌شده فرض نکن.")
+    lines.extend([
+        "⚠️ Toobit شناسه سفارش والد را در سفارش TP/SL ارائه نمی‌کند؛ تطبیق بالا فقط بر اساس مشخصات سفارش است، نه پیوند قطعی.",
+        "این گزارش فقط‌خواندنی است و سفارش جایگزین یا اصلاحی ارسال نمی‌کند.",
+    ])
+    return "\\n".join(lines)
