@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from decimal import Decimal
 
-from order_safety import OrderLedger, build_paper_order_plan, parse_contract_spec
+from order_safety import (\n    OrderLedger, assess_stop_loss_coverage, build_paper_order_plan,\n    format_stop_loss_coverage, parse_contract_spec,\n)
 
 
 class OrderSafetyTests(unittest.TestCase):
@@ -219,6 +219,112 @@ class OrderSafetyTests(unittest.TestCase):
                 contract_spec=self.spec, leverage_plan=self.leverage,
             )["status"],
             "OI_CVD_CONFIRMATION_FAILED",
+        )
+
+    def test_stop_loss_assessment_matches_active_fixed_sl_only(self):
+        snapshot = {
+            "read_only": True,
+            "symbol": "SOL-SWAP-USDT",
+            "positions": [{"symbol": "SOL-SWAP-USDT", "side": "LONG", "position": "2"}],
+            "algo_open_orders": [
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "LONG",
+                    "side": "SELL", "status": "ORDER_NEW",
+                    "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+                    "origQty": "2", "orderId": "sl-1",
+                },
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "LONG",
+                    "side": "SELL", "status": "ORDER_NEW",
+                    "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP",
+                    "origQty": "2", "orderId": "tp-1",
+                },
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "LONG",
+                    "side": "SELL", "status": "ORDER_CANCELED",
+                    "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+                    "origQty": "8", "orderId": "sl-canceled",
+                },
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "SHORT",
+                    "side": "BUY", "status": "ORDER_NEW",
+                    "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+                    "origQty": "9", "orderId": "short-sl",
+                },
+            ],
+        }
+        report = assess_stop_loss_coverage(snapshot)
+        row = report["positions"][0]
+        self.assertEqual(row["status"], "FIXED_STOP_QTY_MATCHES_POSITION")
+        self.assertEqual(row["active_fixed_stop_loss_quantity"], "2")
+        self.assertEqual(row["stop_order_ids"], ["sl-1"])
+        self.assertTrue(report["not_a_protection_guarantee"])
+        rendered = format_stop_loss_coverage(report)
+        self.assertIn("تطابق عددی", rendered)
+        self.assertNotIn("\\n", rendered)
+
+    def test_stop_loss_assessment_flags_undercoverage_and_full_position_stop(self):
+        snapshot = {
+            "read_only": True,
+            "symbol": "SOL-SWAP-USDT",
+            "positions": [
+                {"symbol": "SOL-SWAP-USDT", "side": "SHORT", "position": "3"},
+                {"symbol": "SOL-SWAP-USDT", "side": "LONG", "position": "2"},
+            ],
+            "algo_open_orders": [
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "SHORT",
+                    "side": "BUY", "status": "ORDER_NEW",
+                    "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+                    "origQty": "1",
+                },
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "LONG",
+                    "side": "SELL", "status": "ORDER_NEW",
+                    "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+                    "origQty": "0",
+                },
+            ],
+        }
+        rows = assess_stop_loss_coverage(snapshot)["positions"]
+        self.assertEqual(rows[0]["status"], "FIXED_STOP_QTY_BELOW_POSITION")
+        self.assertEqual(rows[1]["status"], "FULL_POSITION_STOP_PRESENT")
+
+    def test_stop_loss_assessment_does_not_count_trailing_or_wrong_side_as_fixed(self):
+        snapshot = {
+            "read_only": True,
+            "symbol": "SOL-SWAP-USDT",
+            "positions": [{"symbol": "SOL-SWAP-USDT", "side": "LONG", "position": "1"}],
+            "algo_open_orders": [
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "LONG",
+                    "side": "SELL", "status": "ORDER_NEW",
+                    "stopOrderType": "STOP_LOSS", "stopType": "TRAILING_STOP",
+                    "origQty": "1",
+                },
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "LONG",
+                    "side": "BUY", "status": "ORDER_NEW",
+                    "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+                    "origQty": "1",
+                },
+            ],
+        }
+        row = assess_stop_loss_coverage(snapshot)["positions"][0]
+        self.assertEqual(row["status"], "TRAILING_STOP_PRESENT_REVIEW_REQUIRED")
+        self.assertEqual(row["active_fixed_stop_loss_quantity"], "0")
+        self.assertEqual(row["trailing_stop_orders"], 1)
+
+    def test_stop_loss_assessment_requires_trusted_read_only_snapshot(self):
+        self.assertEqual(
+            assess_stop_loss_coverage({"read_only": False})["status"],
+            "ACCOUNT_SNAPSHOT_UNAVAILABLE",
+        )
+        self.assertEqual(
+            assess_stop_loss_coverage({
+                "read_only": True, "positions": [], "algo_open_orders": [],
+            })["status"],
+            "NO_OPEN_POSITION",
         )
 
     def test_ledger_reservation_is_persistent_and_duplicate_safe(self):
