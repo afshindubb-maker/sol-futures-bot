@@ -135,6 +135,8 @@ def build_paper_order_plan(
         return {"status": "INSUFFICIENT_AVAILABLE_BALANCE"}
     if account_snapshot.get("positions"):
         return {"status": "POSITION_ALREADY_OPEN", "open_positions": len(account_snapshot["positions"])}
+    if account_snapshot.get("open_orders"):
+        return {"status": "OPEN_ORDERS_ALREADY_EXIST", "open_orders": len(account_snapshot["open_orders"])}
 
     if not isinstance(contract_spec, dict) or contract_spec.get("status") != "TRADING":
         return {"status": "CONTRACT_SPEC_UNAVAILABLE"}
