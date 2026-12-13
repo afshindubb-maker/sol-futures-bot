@@ -44,8 +44,12 @@ def parse_risk_limits(payload):
     if not valid:
         raise ValueError("No valid maxLeverage tiers in Toobit response")
 
-    # The largest tier limit is the exchange ceiling, not a recommended target.
-    exchange_max = max(item["max_leverage"] for item in valid)
+    # The public endpoint documents multiple quantity tiers but does not
+    # define a universally safe tier lookup for every account. Until the live
+    # order quantity can be mapped to a documented tier, use the lowest
+    # published maxLeverage as a conservative ceiling (never the largest tier).
+    public_max_tier = max(item["max_leverage"] for item in valid)
+    exchange_max = min(item["max_leverage"] for item in valid)
     margin_rates = [
         item["maintenance_margin_rate"] for item in valid
         if item["maintenance_margin_rate"] is not None
@@ -54,6 +58,9 @@ def parse_risk_limits(payload):
     return {
         "status": "OK",
         "exchange_max_leverage": exchange_max,
+        "public_max_tier_leverage": public_max_tier,
+        "risk_limit_scope": "PUBLIC_NON_WHITELIST_RISK_TABLE",
+        "tier_limit_method": "CONSERVATIVE_LOWEST_PUBLIC_TIER_CEILING",
         "conservative_maintenance_margin_rate": max(margin_rates) if margin_rates else None,
         "tiers_count": len(valid),
         "tiers": valid,
@@ -180,7 +187,7 @@ def format_leverage_plan(plan):
     lines = [
         "⚙️ برنامه اهرم پویا (محاسباتی؛ بدون تغییر حساب)",
         f"• جهت: {plan['direction']}",
-        f"• سقف فعلی اعلام‌شده از Toobit: {plan['exchange_max_leverage']}x",
+        f"• سقف محافظه‌کارانه جدول عمومی ریسک Toobit: {plan['exchange_max_leverage']}x",
         f"• اهرم پیشنهادی مدل: {plan['recommended_leverage']}x",
         f"• فاصله حدضرر مبتنی بر ATR: {plan['stop_distance_pct']:.3f}%",
         f"• هم‌راستایی BTC: {plan['btc_alignment']}",
@@ -193,5 +200,6 @@ def format_leverage_plan(plan):
         ])
     else:
         lines.append("• اندازه موقعیت: تا زمان تعریف Equity در تنظیمات محاسبه نمی‌شود.")
+    lines.append("ℹ️ سقف بالا از جدول عمومیِ غیر-whitelist و به روش محافظه‌کارانه محاسبه شده؛ ممکن است حد حساب اختصاصی متفاوت باشد.")
     lines.append("⚠️ این اهرم هنوز روی حساب اعمال نمی‌شود؛ قیمت لیکوییدیشن واقعی باید از داده حساب/صرافی تأیید شود.")
     return "\n".join(lines) + "\n"
