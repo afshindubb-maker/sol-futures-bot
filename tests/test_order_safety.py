@@ -41,6 +41,7 @@ class OrderSafetyTests(unittest.TestCase):
             "read_only": True,
             "balance": {"availableBalance": "1000"},
             "positions": [],
+            "open_orders": [],
         }
         self.leverage = {
             "status": "CALCULATED",
@@ -128,6 +129,16 @@ class OrderSafetyTests(unittest.TestCase):
                 contract_spec=self.spec, leverage_plan=self.leverage,
             )["status"],
             "POSITION_ALREADY_OPEN",
+        )
+
+    def test_blocks_when_open_order_exists(self):
+        occupied = dict(self.account, open_orders=[{"orderId": "999"}])
+        self.assertEqual(
+            build_paper_order_plan(
+                analysis=self.analysis, account_snapshot=occupied,
+                contract_spec=self.spec, leverage_plan=self.leverage,
+            )["status"],
+            "OPEN_ORDERS_ALREADY_EXIST",
         )
 
     def test_blocks_invalid_stop_target_or_confirmation(self):
