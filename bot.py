@@ -243,7 +243,7 @@ DIAGNOSTICS_FIELDS = [
     "cvd_available", "cvd_net_delta_pct", "cvd_direction",
     "cvd_positive_intervals", "cvd_negative_intervals",
     "long_cvd_ok", "short_cvd_ok", "cvd_error", "cvd_cache_hit",
-    "btc_context_json",
+    "btc_context_json", "leverage_plan_json",
     "confirmation_available", "long_confirmation", "short_confirmation",
     "sl", "tp1", "tp2", "tp3",
 ]
@@ -618,6 +618,7 @@ def save_diagnostics(data):
         "cvd_error": data.get("cvd_error"),
         "cvd_cache_hit": data.get("cvd_cache_hit"),
         "btc_context_json": json.dumps(data.get("btc_context", {}), ensure_ascii=False, allow_nan=False),
+        "leverage_plan_json": json.dumps(data.get("leverage_plan", {}), ensure_ascii=False, allow_nan=False),
         "confirmation_available": data.get("confirmation_available"),
         "long_confirmation": data.get("long_confirmation"),
         "short_confirmation": data.get("short_confirmation"),
