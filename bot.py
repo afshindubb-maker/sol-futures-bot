@@ -3349,7 +3349,7 @@ def _build_ai_context():
             "long_confirmation", "short_confirmation", "news_bias",
             "news_alignment", "news_alignment_label", "news_verified_bias",
             "news_highest_severity", "news_block_entry", "news_block_reason",
-            "btc_context",
+            "btc_context", "leverage_plan",
         )
         safe_analysis = {key: analysis.get(key) for key in safe_keys if key in analysis}
     compact_news = [
@@ -4012,6 +4012,9 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                             + " | Delta: " + str(flow.get("trade_bias", "ناموجود"))
                             + "\n(این اطلاعات در وضعیت سیگنال دخالت ندارد.)"
                         )
+                    leverage_plan = data.get("leverage_plan") or {}
+                    if leverage_plan.get("status") == "CALCULATED":
+                        message += "\n" + format_leverage_plan(leverage_plan)
                     await context.bot.send_message(
                         chat_id=chat_id,
                         text=message,
