@@ -271,6 +271,68 @@ def build_paper_order_plan(
     }
 
 
+def format_paper_order_plan(plan):
+    """Render a paper-only order preview without implying execution."""
+    if not isinstance(plan, dict):
+        return "پیش‌نمایش سفارش ساخته نشد؛ داده‌های ورودی معتبر نیستند."
+
+    status = plan.get("status", "UNKNOWN")
+    status_messages = {
+        "NO_VALID_ENTRY_SIGNAL": "سیگنال معتبر LONG/SHORT وجود ندارد.",
+        "NEWS_BLOCKED": "فیلتر خبر ورود جدید را متوقف کرده است.",
+        "OI_CVD_CONFIRMATION_UNAVAILABLE": "تأیید کامل OI و CVD موجود نیست.",
+        "OI_CVD_CONFIRMATION_FAILED": "تأیید OI/CVD با جهت سیگنال همسو نیست.",
+        "ACCOUNT_SNAPSHOT_UNAVAILABLE": "اطلاعات فقط‌خواندنی حساب موجود نیست.",
+        "INSUFFICIENT_AVAILABLE_BALANCE": "موجودی قابل استفاده کافی یا معتبر نیست.",
+        "POSITION_ALREADY_OPEN": "برای SOL موقعیت بازی وجود دارد؛ ورود جدید مسدود شد.",
+        "OPEN_ORDERS_ALREADY_EXIST": "برای SOL سفارش باز یا شرطی وجود دارد؛ ورود جدید مسدود شد.",
+        "CONTRACT_SPEC_UNAVAILABLE": "مشخصات زنده قرارداد از Toobit دریافت نشده است.",
+        "LEVERAGE_PLAN_UNAVAILABLE": "برنامه اهرم معتبر موجود نیست.",
+        "INVALID_LEVERAGE_PLAN": "اهرم پیشنهادی با سقف مجاز سازگار نیست.",
+        "INVALID_RISK_SETTINGS": "تنظیمات بودجه ریسک یا مصرف مارجین نامعتبر است.",
+        "INVALID_PROTECTIVE_PRICES": "قیمت ورود، حدضرر یا اهداف ناقص است.",
+        "INVALID_PROTECTIVE_PRICE_ORDER": "ترتیب قیمت حدضرر و اهداف با جهت معامله سازگار نیست.",
+        "INVALID_CONTRACT_SPEC": "ضریب قرارداد یا فیلترهای اندازه سفارش نامعتبرند.",
+        "INVALID_STOP_DISTANCE": "فاصله حدضرر معتبر نیست.",
+        "BELOW_MINIMUM_ORDER": "اندازه محاسبه‌شده از حداقل اندازه مجاز قرارداد کمتر است.",
+        "BELOW_MINIMUM_NOTIONAL": "ارزش سفارش از حداقل ارزش مجاز قرارداد کمتر است.",
+        "MARGIN_CAP_EXCEEDED": "مارجین موردنیاز از سقف مصرف تعیین‌شده بیشتر است.",
+        "RISK_BUDGET_EXCEEDED": "ریسک محاسبه‌شده از بودجه تعیین‌شده بیشتر است.",
+        "CANDLE_ID_REQUIRED": "شناسه کندل بسته‌شده برای جلوگیری از سفارش تکراری موجود نیست.",
+    }
+    if status != "PAPER_READY":
+        return (
+            "🧪 پیش‌بررسی سفارش SOL\n"
+            f"وضعیت: {status}\n"
+            + status_messages.get(status, "پیش‌بررسی سفارش کامل نشد.")
+            + "\nهیچ سفارشی ارسال نشده است."
+        )
+
+    lines = [
+        "🧪 پیش‌نمایش سفارش فیوچرز SOL (فقط آزمایشی)",
+        "━━━━━━━━━━━━━━",
+        f"جهت: {plan['direction']} | سمت سفارش: {plan['entry_side']}",
+        f"قیمت مرجع ورود: {plan['entry_reference_price']} USDT",
+        f"تعداد قرارداد: {plan['contracts']}",
+        f"مقدار دارایی پایه: {plan['underlying_quantity']} SOL",
+        f"ارزش اسمی موقعیت: {plan['notional_usdt']} USDT",
+        f"اهرم پیشنهادی محاسباتی: {plan['recommended_leverage']}x",
+        f"مارجین اولیه تخمینی: {plan['required_initial_margin_estimate_usdt']} USDT",
+        "━━━━━━━━━━━━━━",
+        f"بودجه ریسک: {plan['risk_budget_usdt']} USDT",
+        f"زیان تخمینی تا حدضرر: {plan['estimated_stop_loss_risk_usdt']} USDT",
+        f"حدضرر: {plan['stop_loss']}",
+        f"هدف اول: {plan['take_profit_1']}",
+        f"هدف دوم: {plan['take_profit_2']}",
+        f"هدف سوم: {plan['take_profit_3']}",
+        "━━━━━━━━━━━━━━",
+        f"شناسه ضدتکرار: {plan['client_order_id']}",
+        "⚠️ این فقط پیش‌نمایش است؛ هیچ سفارش واقعی یا تنظیم اهرمی اجرا نشده است.",
+        "برای هدف‌های دوم و سوم، نسبت تقسیم حجم خروج باید جداگانه تعیین شود؛ فعلاً فقط هدف اول در پیش‌نمایش سفارش صرافی قرار دارد.",
+    ]
+    return "\\n".join(lines)
+
+
 class OrderLedger:
     """Atomic JSON ledger that prevents repeat processing of one candle signal."""
 
