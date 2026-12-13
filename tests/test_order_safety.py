@@ -5,7 +5,8 @@ import unittest
 from decimal import Decimal
 
 from order_safety import (
-    OrderLedger, assess_stop_loss_coverage, build_paper_order_plan,
+    OrderLedger, assess_attached_order_protection, assess_stop_loss_coverage,
+    build_paper_order_plan, format_attached_order_protection,
     format_stop_loss_coverage, parse_contract_spec,
 )
 
@@ -336,6 +337,94 @@ class OrderSafetyTests(unittest.TestCase):
         report = format_stop_loss_coverage(assess_stop_loss_coverage(snapshot))
         self.assertIn("حدضرر فعال", report)
         self.assertIn("حدسودهای فعال: 1 سفارش", report)
+
+    def test_attached_protection_confirms_active_sl_and_tp_by_price_and_fill_qty(self):
+        plan = {
+            "status": "PAPER_READY",
+            "symbol": "SOL-SWAP-USDT",
+            "direction": "LONG",
+            "stop_loss": "98",
+            "take_profit_1": "102",
+        }
+        snapshot = {
+            "read_only": True,
+            "algo_open_orders": [
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "LONG",
+                    "side": "SELL", "status": "ORDER_NEW",
+                    "stopType": "FIXED_STOP", "stopOrderType": "STOP_LOSS",
+                    "stopPrice": "98", "origQty": "2", "orderId": "sl-10",
+                },
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "LONG",
+                    "side": "SELL", "status": "ORDER_NEW",
+                    "stopType": "FIXED_STOP", "stopOrderType": "TAKE_PROFIT",
+                    "stopPrice": "102", "origQty": "2", "orderId": "tp-10",
+                },
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "LONG",
+                    "side": "SELL", "status": "ORDER_CANCELED",
+                    "stopType": "FIXED_STOP", "stopOrderType": "STOP_LOSS",
+                    "stopPrice": "98", "origQty": "2", "orderId": "sl-old",
+                },
+            ],
+        }
+        result = assess_attached_order_protection(plan, snapshot, "2")
+        self.assertEqual(result["status"], "BOTH_ATTACHED_ORDERS_OBSERVED")
+        self.assertEqual(result["stop_loss"]["order_ids"], ["sl-10"])
+        self.assertEqual(result["take_profit"]["order_ids"], ["tp-10"])
+        self.assertTrue(result["not_a_protection_guarantee"])
+        report = format_attached_order_protection(result)
+        self.assertIn("هر دو سفارش شرطی فعال", report)
+        self.assertNotIn("\\\\n", report)
+
+    def test_attached_protection_accepts_full_position_stop_but_checks_tp_qty(self):
+        plan = {
+            "status": "PAPER_READY",
+            "symbol": "SOL-SWAP-USDT",
+            "direction": "SHORT",
+            "stop_loss": "102",
+            "take_profit_1": "98",
+        }
+        snapshot = {
+            "read_only": True,
+            "algo_open_orders": [
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "SHORT",
+                    "side": "BUY", "status": "ORDER_NEW",
+                    "stopType": "FIXED_STOP", "stopOrderType": "STOP_LOSS",
+                    "stopPrice": "102", "origQty": "0", "orderId": "sl-full",
+                },
+                {
+                    "symbol": "SOL-SWAP-USDT", "positionSide": "SHORT",
+                    "side": "BUY", "status": "ORDER_NEW",
+                    "stopType": "FIXED_STOP", "stopOrderType": "TAKE_PROFIT",
+                    "stopPrice": "98", "origQty": "1", "orderId": "tp-under",
+                },
+            ],
+        }
+        result = assess_attached_order_protection(plan, snapshot, "2")
+        self.assertEqual(result["stop_loss"]["status"], "MATCHED")
+        self.assertEqual(result["take_profit"]["status"], "QUANTITY_MISMATCH")
+        self.assertEqual(result["status"], "STOP_LOSS_MATCHED_TAKE_PROFIT_UNCONFIRMED")
+
+    def test_attached_protection_requires_positive_fill_and_read_only_snapshot(self):
+        plan = {
+            "status": "PAPER_READY",
+            "symbol": "SOL-SWAP-USDT",
+            "direction": "LONG",
+            "stop_loss": "98",
+            "take_profit_1": "102",
+        }
+        snapshot = {"read_only": True, "algo_open_orders": []}
+        self.assertEqual(
+            assess_attached_order_protection(plan, snapshot, "0")["status"],
+            "ENTRY_NOT_FILLED",
+        )
+        self.assertEqual(
+            assess_attached_order_protection(plan, {"read_only": False}, "1")["status"],
+            "ACCOUNT_SNAPSHOT_UNAVAILABLE",
+        )
 
     def test_stop_loss_assessment_requires_trusted_read_only_snapshot(self):
         self.assertEqual(
