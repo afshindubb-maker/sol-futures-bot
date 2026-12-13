@@ -859,4 +859,4 @@ def format_attached_order_protection(assessment):
         "⚠️ Toobit شناسه سفارش والد را در سفارش TP/SL ارائه نمی‌کند؛ تطبیق بالا فقط بر اساس مشخصات سفارش است، نه پیوند قطعی.",
         "این گزارش فقط‌خواندنی است و سفارش جایگزین یا اصلاحی ارسال نمی‌کند.",
     ])
-    return "\\n".join(lines)
+    return "\n".join(lines)
