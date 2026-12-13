@@ -10,7 +10,11 @@ from toobit_account import (
     ToobitAccountError,
     build_signed_query,
     fetch_account_snapshot,
+    fetch_algo_order_detail,
+    fetch_regular_order,
+    fetch_trigger_execution_details,
     format_account_snapshot,
+    format_trigger_execution_report,
     signed_get,
 )
 
@@ -126,6 +130,115 @@ class ToobitAccountTests(unittest.TestCase):
         self.assertEqual(len(snapshot["algo_open_orders"]), 2)
         self.assertEqual(len(snapshot["open_orders"]), 3)
         self.assertIs(snapshot["read_only"], True)
+
+    @patch("toobit_account.signed_get")
+    def test_fetch_algo_order_detail_uses_v2_get_by_order_id(self, signed_get_mock):
+        signed_get_mock.return_value = {
+            "code": 200,
+            "msg": "success",
+            "data": {
+                "symbol": "SOL-SWAP-USDT",
+                "orderId": "900",
+                "status": "ORDER_NEW",
+                "positionSide": "LONG",
+            },
+        }
+        row = fetch_algo_order_detail(
+            order_id="900", api_key="read-key", api_secret="read-secret"
+        )
+        self.assertEqual(row["orderId"], "900")
+        args, _ = signed_get_mock.call_args
+        self.assertEqual(args[0], "/api/v2/futures/algo-order")
+        self.assertIn(("orderId", "900"), args[1])
+        self.assertIn(("category", "USDT"), args[1])
+
+    @patch("toobit_account.signed_get")
+    def test_fetch_regular_order_uses_stop_type_for_algo_lookup(self, signed_get_mock):
+        signed_get_mock.return_value = {
+            "orderId": "900", "type": "STOP", "executedOrderId": "0",
+        }
+        row = fetch_regular_order(
+            order_id="900", order_type="STOP",
+            api_key="read-key", api_secret="read-secret",
+        )
+        self.assertEqual(row["executedOrderId"], "0")
+        args, _ = signed_get_mock.call_args
+        self.assertEqual(args[0], "/api/v1/futures/order")
+        self.assertIn(("type", "STOP"), args[1])
+
+    def test_order_lookup_requires_exactly_one_identifier(self):
+        for kwargs in ({}, {"order_id": "1", "orig_client_order_id": "client"}):
+            with self.assertRaises(ValueError):
+                fetch_regular_order(**kwargs)
+            with self.assertRaises(ValueError):
+                fetch_algo_order_detail(**kwargs)
+
+    @patch("toobit_account.fetch_positions")
+    @patch("toobit_account.fetch_regular_order")
+    @patch("toobit_account.fetch_algo_order_detail")
+    def test_triggered_algo_reconciles_partial_fill_and_remaining_position(
+        self, algo_mock, regular_mock, positions_mock
+    ):
+        algo_mock.return_value = {
+            "symbol": "SOL-SWAP-USDT",
+            "orderId": "900",
+            "status": "ORDER_FILLED",
+            "positionSide": "SHORT",
+            "stopPrice": "101",
+            "stopOrderType": "STOP_LOSS",
+        }
+        regular_mock.side_effect = [
+            {
+                "symbol": "SOL-SWAP-USDT",
+                "orderId": "900",
+                "type": "STOP_PROFIT_LOSS",
+                "executedOrderId": "901",
+            },
+            {
+                "symbol": "SOL-SWAP-USDT",
+                "orderId": "901",
+                "type": "LIMIT",
+                "status": "PARTIALLY_FILLED",
+                "origQty": "2",
+                "executedQty": "1",
+                "avgPrice": "101.2",
+            },
+        ]
+        positions_mock.return_value = [
+            {"symbol": "SOL-SWAP-USDT", "side": "SHORT", "position": "1"},
+            {"symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "5"},
+        ]
+
+        result = fetch_trigger_execution_details("SOL-SWAP-USDT", "900")
+        self.assertEqual(result["status"], "EXECUTION_ORDER_FOUND")
+        self.assertFalse(result["execution_complete"])
+        self.assertEqual(result["executed_order_id"], "901")
+        self.assertEqual(result["remaining_positions"][0]["position"], "1")
+        self.assertEqual(regular_mock.call_count, 2)
+        report = format_trigger_execution_report(result)
+        self.assertIn("1 قرارداد", report)
+        self.assertIn("اجرای سفارش کامل نشده", report)
+        self.assertNotIn("\\\\n", report)
+
+    @patch("toobit_account.fetch_regular_order")
+    @patch("toobit_account.fetch_algo_order_detail")
+    def test_untriggered_algo_does_not_claim_a_fill(self, algo_mock, regular_mock):
+        algo_mock.return_value = {
+            "symbol": "SOL-SWAP-USDT",
+            "orderId": "900",
+            "status": "ORDER_NEW",
+            "positionSide": "LONG",
+        }
+        regular_mock.return_value = {
+            "symbol": "SOL-SWAP-USDT",
+            "orderId": "900",
+            "executedOrderId": "0",
+            "status": "ORDER_NEW",
+        }
+        result = fetch_trigger_execution_details("SOL-SWAP-USDT", "900")
+        self.assertEqual(result["status"], "ALGO_STILL_ACTIVE")
+        self.assertNotIn("execution_order", result)
+        self.assertIn("هنوز فعال است", format_trigger_execution_report(result))
 
     def test_account_report_is_read_only_and_shows_position_details(self):
         snapshot = {
