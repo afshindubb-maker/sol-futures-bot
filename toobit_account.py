@@ -108,6 +108,32 @@ def signed_get(path, params, *, api_key=None, api_secret=None,
         raise ToobitAccountError("Toobit account response was not valid JSON") from None
 
 
+def fetch_exchange_info(timeout=DEFAULT_TIMEOUT_SECONDS, session=None):
+    """Fetch public contract metadata and precision rules without credentials."""
+    client = session or requests
+    try:
+        response = client.get(
+            BASE_URL + "/api/v1/exchangeInfo",
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except requests.RequestException as error:
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        if status:
+            raise ToobitAccountError(
+                f"Toobit exchange metadata request failed with HTTP {status}"
+            ) from None
+        raise ToobitAccountError(
+            f"Toobit exchange metadata request failed ({type(error).__name__})"
+        ) from None
+    except ValueError:
+        raise ToobitAccountError("Toobit exchange metadata response was not valid JSON") from None
+    if not isinstance(payload, dict) or not isinstance(payload.get("contracts"), list):
+        raise ToobitAccountError("Toobit exchange metadata response has an invalid shape")
+    return payload
+
+
 def fetch_futures_balance(**auth):
     # USDT-M is the documented default; category="USDC" is only for USDC-M.
     payload = signed_get(
