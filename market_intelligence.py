@@ -505,6 +505,7 @@ def build_market_intelligence(frames, signal_direction="NO TRADE", order_book=No
                 "cvd_net_delta_pct", "cvd_direction", "long_confirmation",
                 "short_confirmation", "news_fresh", "news_bias",
                 "news_verified_bias", "news_highest_severity",
+                "btc_market_context",
             ) if key in context
         },
         "signal_consistency": {
