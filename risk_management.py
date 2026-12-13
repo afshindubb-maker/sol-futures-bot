@@ -194,4 +194,4 @@ def format_leverage_plan(plan):
     else:
         lines.append("• اندازه موقعیت: تا زمان تعریف Equity در تنظیمات محاسبه نمی‌شود.")
     lines.append("⚠️ این اهرم هنوز روی حساب اعمال نمی‌شود؛ قیمت لیکوییدیشن واقعی باید از داده حساب/صرافی تأیید شود.")
-    return "\\n".join(lines) + "\\n"
+    return "\n".join(lines) + "\n"
