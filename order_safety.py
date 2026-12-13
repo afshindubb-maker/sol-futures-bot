@@ -572,22 +572,31 @@ def assess_stop_loss_coverage(account_snapshot):
                 continue
             if str(order.get("status", "")).upper() != "ORDER_NEW":
                 continue
-            if str(order.get("stopOrderType", "")).upper() != "STOP_LOSS":
+            if str(order.get("stopOrderType", "")).upper() not in {"STOP_LOSS", "TAKE_PROFIT"}:
                 continue
             matching.append(order)
 
-        full_position_orders = [
+        stop_loss_orders = [
             order for order in matching
+            if str(order.get("stopOrderType", "")).upper() == "STOP_LOSS"
+        ]
+        take_profit_orders = [
+            order for order in matching
+            if str(order.get("stopOrderType", "")).upper() == "TAKE_PROFIT"
+        ]
+        full_position_orders = [
+            order for order in stop_loss_orders
             if _decimal(order.get("origQty")) == 0
             and str(order.get("stopType", "FIXED_STOP")).upper() == "FIXED_STOP"
         ]
         fixed_sized_orders = [
-            order for order in matching
-            if (_decimal(order.get("origQty")) or Decimal("0")) > 0
+            order for order in stop_loss_orders
+            if (_decimal(order.get("origQty")) is not None
+            and _decimal(order.get("origQty")) > 0)
             and str(order.get("stopType", "FIXED_STOP")).upper() == "FIXED_STOP"
         ]
         trailing_orders = [
-            order for order in matching
+            order for order in stop_loss_orders
             if str(order.get("stopType", "")).upper() == "TRAILING_STOP"
         ]
         configured_fixed_qty = sum(
@@ -617,9 +626,22 @@ def assess_stop_loss_coverage(account_snapshot):
             "fixed_stop_loss_orders": len(fixed_sized_orders),
             "full_position_stop_orders": len(full_position_orders),
             "trailing_stop_orders": len(trailing_orders),
+            "active_take_profit_orders": len(take_profit_orders),
+            "active_take_profit_quantity": str(sum(
+                (_decimal(order.get("origQty")) or Decimal("0"))
+                for order in take_profit_orders
+                if _decimal(order.get("origQty")) is not None
+            )),
+            "full_position_take_profit_orders": sum(
+                _decimal(order.get("origQty")) == 0 for order in take_profit_orders
+            ),
             "status": status,
             "stop_order_ids": [
-                str(order.get("orderId")) for order in matching
+                str(order.get("orderId")) for order in stop_loss_orders
+                if order.get("orderId") is not None
+            ],
+            "take_profit_order_ids": [
+                str(order.get("orderId")) for order in take_profit_orders
                 if order.get("orderId") is not None
             ],
         })
@@ -667,6 +689,11 @@ def format_stop_loss_coverage(assessment):
                 f" | سفارش تمام‌موقعیت: {row.get('full_position_stop_orders', 0)}"
                 f" | دنبال‌کننده: {row.get('trailing_stop_orders', 0)}"
             )
+        lines.append(
+            f"  حدسودهای فعال: {row.get('active_take_profit_orders', 0)} سفارش"
+            f" | مقدار مشخص‌شده: {row.get('active_take_profit_quantity', '0')} قرارداد"
+            f" | تمام‌موقعیت: {row.get('full_position_take_profit_orders', 0)}"
+        )
     lines.extend([
         "⚠️ Toobit سفارش شرطی را به شناسه یک موقعیت خاص متصل نمی‌کند؛ تطبیق فقط بر اساس نماد و سمت موقعیت است.",
         "پس از فعال‌شدن حدضرر، وضعیت سفارش اجرایی، executedQty و مقدار باقی‌مانده موقعیت باید دوباره خوانده شود.",
