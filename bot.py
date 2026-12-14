@@ -38,6 +38,7 @@ from telegram.ext import (
 from telegram.error import InvalidToken
 
 from market_intelligence import append_market_intelligence_csv, build_market_intelligence, format_market_intelligence
+from shadow_experiments import build_shadow_experiment_report
 from cross_market import format_bitcoin_context, summarize_bitcoin_context
 from risk_management import format_leverage_plan, parse_risk_limits, recommend_leverage
 from toobit_account import (
@@ -3598,6 +3599,7 @@ async def configure_telegram_menu(application: Application):
         BotCommand("analyze", "تحلیل بازار SOL"),
         BotCommand("history", "پنج تحلیل آخر"),
         BotCommand("shadow_summary", "گزارش Shadow Testing"),
+        BotCommand("shadow_lab", "مقایسه آزمایشی فیلترهای Shadow"),
         BotCommand("market_intel_csv", "داده پژوهشی هوشمندی بازار"),
         BotCommand("diagnostics_summary", "خلاصه عیب‌یابی تحلیل"),
         BotCommand("help", "راهنمای ربات"),
@@ -4829,6 +4831,21 @@ async def shadow_csv(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("ارسال فایل Shadow ناموفق بود؛ Logs سرویس را بررسی کن.")
 
 
+async def shadow_lab_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        report = await asyncio.to_thread(
+            build_shadow_experiment_report,
+            SHADOW_FILE,
+            SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT,
+        )
+        await update.message.reply_text(report)
+    except Exception:
+        logger.exception("shadow_lab_failed")
+        await update.message.reply_text(
+            "ساخت گزارش مقایسه Shadow ناموفق بود؛ Logs سرویس را بررسی کن."
+        )
+
+
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "راهنمای ربات تحلیل فیوچرز SOL\n\n"
@@ -4844,6 +4861,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "منوی فرمان تلگرام: /menu ، /ai ، /account ، /preflight ، /order_check ، /myid ، /news ، /price ، /analyze ، /history\n"
         "خلاصه گزارش فیلترها: /diagnostics_summary | فایل: /diagnostics_csv\n"
         "خلاصه آزمون فرضی موج‌ها: /shadow_summary | فایل: /shadow_csv\n"
+        "مقایسه آزمایشی فیلترهای Shadow: /shadow_lab\n"
         "داده پژوهشی هوشمندی بازار: /market_intel_csv\n"
         "آزمایش‌ها: /toobit_vwap_test ، /openmarket_test ، "
         "/openmarket_oi_test ، /openmarket_cvd_test",
@@ -4907,6 +4925,7 @@ def validate_handlers():
         "diagnostics_summary": diagnostics_summary,
         "shadow_summary": shadow_summary,
         "shadow_csv": shadow_csv,
+        "shadow_lab_command": shadow_lab_command,
         "market_intel_csv": market_intel_csv,
         "news_command": news_command,
         "menu_command": menu_command,
@@ -4952,6 +4971,7 @@ def main():
     app.add_handler(CommandHandler("diagnostics_summary", diagnostics_summary))
     app.add_handler(CommandHandler("shadow_summary", shadow_summary))
     app.add_handler(CommandHandler("shadow_csv", shadow_csv))
+    app.add_handler(CommandHandler("shadow_lab", shadow_lab_command))
     app.add_handler(CommandHandler("market_intel_csv", market_intel_csv))
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router)
