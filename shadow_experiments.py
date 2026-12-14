@@ -255,7 +255,7 @@ def format_shadow_experiment_report(analysis):
 
     for variant in analysis["variants"]:
         lines.append(
-            f"**{variant['name']}** — عبور از فیلتر: "
+            f"🔹 {variant['name']} — عبور از فیلتر: "
             f"{variant['passed_waves']} از {analysis['independent_waves']} موج"
         )
         for horizon in HORIZONS:
