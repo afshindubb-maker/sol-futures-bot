@@ -335,6 +335,9 @@ OPENMARKET_CACHE = {
 OPENMARKET_CACHE_LOCKS = {
     name: threading.Lock() for name in OPENMARKET_CACHE
 }
+# Temporary failure backoff prevents repeated 429/5xx requests from the
+# one-minute scheduler from amplifying an upstream rate-limit event.
+OPENMARKET_FAILURE_CACHE = {}
 
 INTERVAL_MS = {
     "5m": 5 * 60 * 1000,
@@ -1300,10 +1303,23 @@ def _get_openmarket_cached(cache_name, fetch_function, force_refresh=False):
 
     lock = OPENMARKET_CACHE_LOCKS[cache_name]
     with lock:
+        now = time.time()
         current_window_end = (
-            int(time.time()) // OPENMARKET_INTERVAL_SECONDS
+            int(now) // OPENMARKET_INTERVAL_SECONDS
         ) * OPENMARKET_INTERVAL_SECONDS
         cached = OPENMARKET_CACHE[cache_name]
+        failure = OPENMARKET_FAILURE_CACHE.get(cache_name)
+
+        if failure is not None and now < failure["retry_at"]:
+            logger.warning(
+                "openmarket_failure_backoff dataset=%s status=%s retry_in_s=%.1f",
+                cache_name,
+                failure.get("http_status"),
+                max(0.0, failure["retry_at"] - now),
+            )
+            raise failure["error"]
+        if failure is not None:
+            OPENMARKET_FAILURE_CACHE.pop(cache_name, None)
 
         if (
             not force_refresh
@@ -1323,7 +1339,38 @@ def _get_openmarket_cached(cache_name, fetch_function, force_refresh=False):
 
         # Fetchers calculate their own window boundary. Verify that the result
         # belongs to a completed window and matches its declared end.
-        data = fetch_function()
+        try:
+            data = fetch_function()
+        except Exception as error:
+            response = getattr(error, "response", None)
+            http_status = getattr(response, "status_code", None)
+            headers = getattr(response, "headers", {}) or {}
+            retry_after = None
+            try:
+                retry_after = float(headers.get("Retry-After", ""))
+            except (TypeError, ValueError):
+                retry_after = None
+
+            # 429 is generally a weighted rate-limit response. Honour the
+            # server hint when present; otherwise pause for 90 seconds.
+            # Other transient failures use a shorter 60-second cooldown.
+            default_cooldown = 90.0 if http_status == 429 else 60.0
+            cooldown = max(default_cooldown, retry_after or 0.0)
+            OPENMARKET_FAILURE_CACHE[cache_name] = {
+                "error": error,
+                "http_status": http_status,
+                "retry_at": time.time() + cooldown,
+            }
+            logger.warning(
+                "openmarket_fetch_failed dataset=%s error_type=%s "
+                "http_status=%s retry_after=%s cooldown_s=%.1f",
+                cache_name,
+                type(error).__name__,
+                http_status,
+                headers.get("Retry-After"),
+                cooldown,
+            )
+            raise
         data_end = data.get("end_timestamp") if isinstance(data, dict) else None
         if not isinstance(data_end, (int, float)):
             raise ValueError("زمان پایان داده OpenMarket معتبر نیست")
@@ -1335,6 +1382,7 @@ def _get_openmarket_cached(cache_name, fetch_function, force_refresh=False):
             raise ValueError("بازه داده OpenMarket هنگام دریافت تغییر کرد؛ دریافت مجدد لازم است")
 
         stored_at = time.time()
+        OPENMARKET_FAILURE_CACHE.pop(cache_name, None)
         OPENMARKET_CACHE[cache_name] = {
             "window_end": data_end,
             "stored_at": stored_at,
@@ -2905,12 +2953,20 @@ def analyze_market():
             oi_data = oi_future.result()
         except Exception as error:
             oi_error = type(error).__name__
-            logger.warning("openmarket_oi_unavailable error_type=%s", oi_error)
+            response = getattr(error, "response", None)
+            logger.warning(
+                "openmarket_oi_unavailable error_type=%s http_status=%s",
+                oi_error, getattr(response, "status_code", None),
+            )
         try:
             cvd_data = cvd_future.result()
         except Exception as error:
             cvd_error = type(error).__name__
-            logger.warning("openmarket_cvd_unavailable error_type=%s", cvd_error)
+            response = getattr(error, "response", None)
+            logger.warning(
+                "openmarket_cvd_unavailable error_type=%s http_status=%s",
+                cvd_error, getattr(response, "status_code", None),
+            )
 
         # BTC technical context and SOL/BTC correlation remain active. BTC
         # OpenMarket OI/CVD are intentionally omitted from the frequent loop:
