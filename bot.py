@@ -328,12 +328,12 @@ STATE_LOCK = threading.RLock()
 # OpenMarket data is anchored to completed 5-minute buckets. A successful
 # response is reused only while that exact one-hour window remains current.
 # Separate locks provide single-flight fetching for OI and CVD independently.
-OPENMARKET_CACHE = {"oi": None, "cvd": None, "oi_btcusdt": None, "cvd_btcusdt": None}
+OPENMARKET_CACHE = {
+    "oi": None, "oi_usd": None, "cvd": None,
+    "oi_btcusdt": None, "oi_btcusdt_usd": None, "cvd_btcusdt": None,
+}
 OPENMARKET_CACHE_LOCKS = {
-    "oi": threading.Lock(),
-    "cvd": threading.Lock(),
-    "oi_btcusdt": threading.Lock(),
-    "cvd_btcusdt": threading.Lock(),
+    name: threading.Lock() for name in OPENMARKET_CACHE
 }
 
 INTERVAL_MS = {
@@ -1101,7 +1101,7 @@ async def openmarket_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------------------------------------------------------------------------
 # OpenMarket Open Interest: raw SOL and USD-normalized values
 # ---------------------------------------------------------------------------
-def _fetch_openmarket_open_interest(raw_symbol=OPENMARKET_SYMBOL):
+def _fetch_openmarket_open_interest(raw_symbol=OPENMARKET_SYMBOL, include_usd=False):
     headers = _openmarket_headers()
     now_seconds = int(time.time())
     end_seconds = (
@@ -1186,43 +1186,58 @@ def _fetch_openmarket_open_interest(raw_symbol=OPENMARKET_SYMBOL):
                 }
         return records
 
-    # Two weighted requests: raw OI in SOL and USD-normalized OI.
+    # Raw OI is the only OI input used by the SOL entry gate. Fetch the
+    # USD-normalized series only for the explicit diagnostic command.
     raw_records = fetch_oi(base_params)
-    usd_params = dict(base_params)
-    usd_params["transform.normalize.quote"] = "USD"
-    usd_records = fetch_oi(usd_params)
+    usd_records = {}
+    if include_usd:
+        usd_params = dict(base_params)
+        usd_params["transform.normalize.quote"] = "USD"
+        usd_records = fetch_oi(usd_params)
 
-    common_times = sorted(set(raw_records).intersection(usd_records))
     expected_times = list(
         range(from_seconds, end_seconds, OPENMARKET_INTERVAL_SECONDS)
     )
-    if common_times != expected_times:
-        missing = len(set(expected_times) - set(common_times))
+    raw_times = sorted(raw_records)
+    if raw_times != expected_times:
+        missing = len(set(expected_times) - set(raw_times))
         raise ValueError(
-            "داده یک ساعت کامل نیست؛ "
-            f"۱۲ نقطه لازم است و {len(common_times)} نقطه دریافت شد. "
+            "داده خام OI یک ساعت کامل نیست؛ "
+            f"۱۲ نقطه لازم است و {len(raw_times)} نقطه دریافت شد. "
             f"نقاط مفقود: {missing}"
         )
+
+    common_times = raw_times
+    usd_start = usd_end = usd_change = usd_change_pct = None
+    if include_usd:
+        common_times = sorted(set(raw_records).intersection(usd_records))
+        if common_times != expected_times:
+            missing = len(set(expected_times) - set(common_times))
+            raise ValueError(
+                "داده یک ساعت کامل نیست؛ "
+                f"۱۲ نقطه لازم است و {len(common_times)} نقطه دریافت شد. "
+                f"نقاط مفقود: {missing}"
+            )
+        usd_start = usd_records[common_times[0]]["open"]
+        usd_end = usd_records[common_times[-1]]["close"]
+        if any(value is None for value in (usd_start, usd_end)):
+            raise ValueError("مقدار باز یا بسته OI دلاری ناقص است")
+        if any(not math.isfinite(value) or value <= 0 for value in (usd_start, usd_end)):
+            raise ValueError("مقدار OI دلاری نامعتبر است")
+        usd_change = usd_end - usd_start
+        usd_change_pct = usd_change / usd_start * 100
 
     first_time = common_times[0]
     last_time = common_times[-1]
     raw_start = raw_records[first_time]["open"]
     raw_end = raw_records[last_time]["close"]
-    usd_start = usd_records[first_time]["open"]
-    usd_end = usd_records[last_time]["close"]
-
-    if any(value is None for value in (raw_start, raw_end, usd_start, usd_end)):
-        raise ValueError("مقدار باز یا بسته OI ناقص است")
-    if any(
-        not math.isfinite(value) or value <= 0
-        for value in (raw_start, raw_end, usd_start, usd_end)
-    ):
-        raise ValueError("مقدار OI نامعتبر است")
+    if any(value is None for value in (raw_start, raw_end)):
+        raise ValueError("مقدار باز یا بسته OI خام ناقص است")
+    if any(not math.isfinite(value) or value <= 0 for value in (raw_start, raw_end)):
+        raise ValueError("مقدار OI خام نامعتبر است")
 
     raw_change = raw_end - raw_start
-    usd_change = usd_end - usd_start
     raw_change_pct = raw_change / raw_start * 100
-    usd_change_pct = usd_change / usd_start * 100
 
     rising = 0
     falling = 0
@@ -1335,11 +1350,16 @@ def _get_openmarket_cached(cache_name, fetch_function, force_refresh=False):
         return result
 
 
-def get_openmarket_open_interest(force_refresh=False, raw_symbol=OPENMARKET_SYMBOL):
-    cache_name = "oi" if raw_symbol == OPENMARKET_SYMBOL else "oi_" + raw_symbol.lower()
+def get_openmarket_open_interest(
+    force_refresh=False, raw_symbol=OPENMARKET_SYMBOL, include_usd=False
+):
+    if raw_symbol == OPENMARKET_SYMBOL:
+        cache_name = "oi_usd" if include_usd else "oi"
+    else:
+        cache_name = "oi_btcusdt_usd" if include_usd else "oi_btcusdt"
     return _get_openmarket_cached(
         cache_name,
-        lambda: _fetch_openmarket_open_interest(raw_symbol),
+        lambda: _fetch_openmarket_open_interest(raw_symbol, include_usd),
         force_refresh=force_refresh,
     )
 
@@ -1349,7 +1369,9 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
         "در حال دریافت Open Interest دلاری و خام از OpenMarket ..."
     )
     try:
-        data = await asyncio.to_thread(get_openmarket_open_interest, True)
+        data = await asyncio.to_thread(
+            get_openmarket_open_interest, True, OPENMARKET_SYMBOL, True
+        )
         direction_labels = {
             "INCREASED": "افزایش",
             "DECREASED": "کاهش",
@@ -2844,12 +2866,6 @@ def analyze_market():
         btc_price_future = executor.submit(get_market_price, TOOBIT_BTC_SYMBOL, 8, 1)
         oi_future = executor.submit(get_openmarket_open_interest)
         cvd_future = executor.submit(get_openmarket_cvd)
-        btc_oi_future = executor.submit(
-            get_openmarket_open_interest, False, OPENMARKET_BTC_SYMBOL
-        )
-        btc_cvd_future = executor.submit(
-            get_openmarket_cvd, False, OPENMARKET_BTC_SYMBOL
-        )
         order_book_future = executor.submit(get_toobit_order_book)
         recent_trades_future = executor.submit(get_toobit_recent_trades)
         risk_limits_future = executor.submit(get_toobit_risk_limits, TOOBIT_SYMBOL)
@@ -2896,16 +2912,11 @@ def analyze_market():
             cvd_error = type(error).__name__
             logger.warning("openmarket_cvd_unavailable error_type=%s", cvd_error)
 
+        # BTC technical context and SOL/BTC correlation remain active. BTC
+        # OpenMarket OI/CVD are intentionally omitted from the frequent loop:
+        # they are supplemental only and do not affect SOL entry confirmation.
         btc_oi_data = None
         btc_cvd_data = None
-        try:
-            btc_oi_data = btc_oi_future.result()
-        except Exception as error:
-            logger.warning("openmarket_btc_oi_unavailable error_type=%s", type(error).__name__)
-        try:
-            btc_cvd_data = btc_cvd_future.result()
-        except Exception as error:
-            logger.warning("openmarket_btc_cvd_unavailable error_type=%s", type(error).__name__)
 
         risk_limits_data = None
         try:
