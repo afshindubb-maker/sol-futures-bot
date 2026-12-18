@@ -57,6 +57,7 @@ from order_safety import (
     format_stop_loss_coverage,
     parse_contract_spec,
 )
+from storage_paths import resolve_data_dir
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +130,6 @@ NEWS_REFRESH_INTERVAL_SECONDS = 600
 NEWS_STALE_AFTER_SECONDS = 1800
 NEWS_CACHE_LIMIT = 120
 NEWS_ALERT_LIMIT_PER_REFRESH = 2
-NEWS_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "news_alert_state.json")
 NEWS_FEEDS = [
     ("coindesk", "CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/?outputType=xml"),
     ("cointelegraph", "Cointelegraph", "https://cointelegraph.com/rss"),
@@ -225,12 +225,17 @@ MIN_ADX_5M_FOR_ENTRY = 18.0
 MIN_ADX_15M_FOR_ENTRY = 18.0
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-HISTORY_FILE = os.path.join(BASE_DIR, "signals.csv")
-DIAGNOSTICS_FILE = os.path.join(BASE_DIR, "analysis_diagnostics.csv")
-SHADOW_FILE = os.path.join(BASE_DIR, "shadow_testing.csv")
-MARKET_INTELLIGENCE_FILE = os.path.join(BASE_DIR, "market_intelligence.csv")
-STATE_FILE = os.path.join(BASE_DIR, "bot_state.json")
-PAPER_ORDER_LEDGER_FILE = os.path.join(BASE_DIR, "paper_order_ledger.json")
+# Keep source code in BASE_DIR; route every persistent data file to DATA_DIR.
+# Without BOT_DATA_DIR, behavior remains backward-compatible for local runs.
+DATA_DIR = resolve_data_dir(BASE_DIR, os.getenv("BOT_DATA_DIR"))
+logger.info("persistent_data_directory=%s", DATA_DIR)
+HISTORY_FILE = os.path.join(DATA_DIR, "signals.csv")
+DIAGNOSTICS_FILE = os.path.join(DATA_DIR, "analysis_diagnostics.csv")
+SHADOW_FILE = os.path.join(DATA_DIR, "shadow_testing.csv")
+MARKET_INTELLIGENCE_FILE = os.path.join(DATA_DIR, "market_intelligence.csv")
+STATE_FILE = os.path.join(DATA_DIR, "bot_state.json")
+PAPER_ORDER_LEDGER_FILE = os.path.join(DATA_DIR, "paper_order_ledger.json")
+NEWS_STATE_FILE = os.path.join(DATA_DIR, "news_alert_state.json")
 
 # Keep the existing CSV schema compatible with previously saved history files.
 CSV_FIELDS = [
@@ -454,7 +459,7 @@ def _write_state_locked():
             newline="\n",
             prefix=".bot_state_",
             suffix=".tmp",
-            dir=BASE_DIR,
+            dir=DATA_DIR,
             delete=False,
         ) as temp_file:
             temp_path = temp_file.name
@@ -1898,7 +1903,7 @@ def _shadow_write_rows_locked(rows):
             encoding="utf-8-sig",
             prefix=".shadow_testing_",
             suffix=".tmp",
-            dir=BASE_DIR,
+            dir=DATA_DIR,
             delete=False,
         ) as temp_file:
             temp_path = temp_file.name
