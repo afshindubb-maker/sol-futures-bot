@@ -54,6 +54,35 @@ class OpenMarketUsageOptimizationTests(unittest.TestCase):
         self.assertIsNone(result["change_oi_usd_pct"])
         self.assertEqual(result["points_received"], 12)
 
+    @patch("bot.time.time", return_value=1_800_000_000.0)
+    def test_429_is_backed_off_instead_of_retried_each_analysis(self, _clock):
+        response = Mock()
+        response.status_code = 429
+        response.headers = {"Retry-After": "120"}
+        error = bot.requests.HTTPError("rate limited", response=response)
+        fetch = Mock(side_effect=error)
+
+        original_cache = bot.OPENMARKET_CACHE["oi"]
+        original_failure = bot.OPENMARKET_FAILURE_CACHE.get("oi")
+        bot.OPENMARKET_CACHE["oi"] = None
+        bot.OPENMARKET_FAILURE_CACHE.pop("oi", None)
+        try:
+            with self.assertRaises(bot.requests.HTTPError):
+                bot._get_openmarket_cached("oi", fetch)
+            with self.assertRaises(bot.requests.HTTPError):
+                bot._get_openmarket_cached("oi", fetch)
+
+            self.assertEqual(fetch.call_count, 1)
+            self.assertGreaterEqual(
+                bot.OPENMARKET_FAILURE_CACHE["oi"]["retry_at"],
+                1_800_000_120.0,
+            )
+        finally:
+            bot.OPENMARKET_CACHE["oi"] = original_cache
+            bot.OPENMARKET_FAILURE_CACHE.pop("oi", None)
+            if original_failure is not None:
+                bot.OPENMARKET_FAILURE_CACHE["oi"] = original_failure
+
     @patch("bot._openmarket_headers", return_value={"X-Kiyotaka-Key": "test-key"})
     @patch("bot.requests.get")
     def test_explicit_diagnostic_can_still_fetch_usd_normalized_oi(self, mock_get, _headers):
