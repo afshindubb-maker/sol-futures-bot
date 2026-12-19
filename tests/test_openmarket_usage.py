@@ -83,6 +83,12 @@ class OpenMarketUsageOptimizationTests(unittest.TestCase):
             if original_failure is not None:
                 bot.OPENMARKET_FAILURE_CACHE["oi"] = original_failure
 
+    def test_optional_usd_oi_metric_does_not_break_analysis(self):
+        self.assertIsNone(bot._optional_finite_float(None))
+        self.assertIsNone(bot._optional_finite_float("not-a-number"))
+        self.assertIsNone(bot._optional_finite_float(float("inf")))
+        self.assertEqual(bot._optional_finite_float("1.25"), 1.25)
+
     @patch("bot._openmarket_headers", return_value={"X-Kiyotaka-Key": "test-key"})
     @patch("bot.requests.get")
     def test_explicit_diagnostic_can_still_fetch_usd_normalized_oi(self, mock_get, _headers):
