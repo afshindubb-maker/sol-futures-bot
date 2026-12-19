@@ -38,7 +38,7 @@ from telegram.ext import (
 from telegram.error import InvalidToken
 
 from market_intelligence import append_market_intelligence_csv, build_market_intelligence, format_market_intelligence
-from shadow_experiments import build_shadow_experiment_report
+from shadow_experiments import build_shadow_experiment_report, group_shadow_waves
 from cross_market import format_bitcoin_context, summarize_bitcoin_context
 from risk_management import format_leverage_plan, parse_risk_limits, recommend_leverage
 from toobit_account import (
@@ -2070,58 +2070,39 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
 
 
 def _shadow_assign_waves(rows):
-    """Assign sequential wave IDs; a direction flip or long gap starts a wave."""
-    ordered = []
-    for index, row in enumerate(rows):
+    """Assign wave IDs using independent timelines for LONG and SHORT."""
+    for row in rows:
+        row["wave_id"] = ""
+        row["wave_anchor_sample_id"] = ""
+        row["wave_member_count"] = ""
+        row["wave_position"] = ""
+
+    groups = group_shadow_waves(
+        rows,
+        max_gap_seconds=SHADOW_WAVE_MAX_GAP_MINUTES * 60,
+    )
+    for group in groups:
+        anchor = group[0]
         try:
             stamp = datetime.fromisoformat(
-                row["candle_close_time_utc"].replace("Z", "+00:00")
+                str(anchor["candle_close_time_utc"]).replace("Z", "+00:00")
             ).timestamp()
         except (TypeError, ValueError, KeyError, AttributeError):
-            row["wave_id"] = ""
-            row["wave_anchor_sample_id"] = ""
-            row["wave_member_count"] = ""
-            row["wave_position"] = ""
-            continue
-        ordered.append((stamp, index, row))
-
-    current_direction = None
-    current_wave_id = None
-    current_anchor_id = None
-    previous_stamp = None
-    current_position = 0
-    members_by_wave = Counter()
-    max_gap_seconds = SHADOW_WAVE_MAX_GAP_MINUTES * 60
-
-    for stamp, _, row in sorted(ordered, key=lambda item: (item[0], item[1])):
-        direction = row.get("direction")
-        if direction not in ("LONG", "SHORT"):
             continue
 
-        starts_new_wave = (
-            current_wave_id is None
-            or direction != current_direction
-            or previous_stamp is None
-            or stamp - previous_stamp > max_gap_seconds
+        direction = str(anchor.get("direction") or "").strip().upper()
+        anchor_id = str(
+            anchor.get("sample_id") or f"{direction}:{int(stamp)}"
         )
-        if starts_new_wave:
-            current_direction = direction
-            current_anchor_id = str(row.get("sample_id") or f"{direction}:{int(stamp)}")
-            current_wave_id = f"{TOOBIT_SYMBOL}:{direction}:WAVE:{int(stamp)}"
-            current_position = 1
-        else:
-            current_position += 1
+        wave_id = f"{TOOBIT_SYMBOL}:{direction}:WAVE:{int(stamp)}"
+        member_count = len(group)
 
-        row["wave_id"] = current_wave_id
-        row["wave_anchor_sample_id"] = current_anchor_id
-        row["wave_position"] = current_position
-        members_by_wave[current_wave_id] += 1
-        previous_stamp = stamp
+        for position, row in enumerate(group, start=1):
+            row["wave_id"] = wave_id
+            row["wave_anchor_sample_id"] = anchor_id
+            row["wave_position"] = position
+            row["wave_member_count"] = member_count
 
-    for _, _, row in ordered:
-        wave_id = row.get("wave_id")
-        if wave_id:
-            row["wave_member_count"] = members_by_wave[wave_id]
     return rows
 
 
