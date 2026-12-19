@@ -173,6 +173,76 @@ def _net_return(row, horizon, default_cost_pct):
     return gross - max(0.0, cost)
 
 
+def _analyze_blocker_cohorts(anchors, default_cost_pct):
+    """Measure completed wave outcomes grouped by the engine's first blocker."""
+    cohorts = {}
+    for row in anchors:
+        label = str(row.get("entry_gate_blocker") or "").strip() or "نامشخص"
+        cohorts.setdefault(label, []).append(row)
+
+    reports = []
+    ordered = sorted(cohorts.items(), key=lambda item: (-len(item[1]), item[0]))
+    for label, cohort in ordered:
+        directions = {
+            "long": sum(
+                str(row.get("direction") or "").strip().upper() == "LONG"
+                for row in cohort
+            ),
+            "short": sum(
+                str(row.get("direction") or "").strip().upper() == "SHORT"
+                for row in cohort
+            ),
+        }
+        horizons = {}
+        for horizon in HORIZONS:
+            completed_rows = []
+            gross_values = []
+            net_values = []
+            for row in cohort:
+                outcome = str(
+                    row.get(f"outcome_{horizon}m") or ""
+                ).strip().upper()
+                if outcome not in {"POSITIVE", "NEGATIVE", "FLAT"}:
+                    continue
+
+                net_value = _net_return(row, horizon, default_cost_pct)
+                if net_value is None:
+                    continue
+                completed_rows.append(row)
+                net_values.append(net_value)
+
+                gross_value = _number(row.get(f"return_{horizon}m_pct"))
+                if gross_value is not None:
+                    gross_values.append(gross_value)
+
+            positive = sum(value > 0 for value in net_values)
+            negative = sum(value < 0 for value in net_values)
+            flat = len(net_values) - positive - negative
+            horizons[f"{horizon}m"] = {
+                "completed": len(net_values),
+                "pending": len(cohort) - len(net_values),
+                "positive": positive,
+                "negative": negative,
+                "flat": flat,
+                "average_gross_pct": (
+                    sum(gross_values) / len(gross_values)
+                    if gross_values else None
+                ),
+                "average_net_pct": (
+                    sum(net_values) / len(net_values)
+                    if net_values else None
+                ),
+            }
+
+        reports.append({
+            "blocker": label,
+            "waves": len(cohort),
+            "directions": directions,
+            "horizons": horizons,
+        })
+    return reports
+
+
 def analyze_shadow_variants(rows, default_cost_pct=DEFAULT_COST_PCT):
     """Return a structured comparison; source rows are never modified."""
     safe_cost = _number(default_cost_pct)
@@ -224,6 +294,7 @@ def analyze_shadow_variants(rows, default_cost_pct=DEFAULT_COST_PCT):
         "independent_waves": len(anchors),
         "default_cost_pct": safe_cost,
         "variants": reports,
+        "blocker_breakdown": _analyze_blocker_cohorts(anchors, safe_cost),
     }
 
 
@@ -270,6 +341,42 @@ def format_shadow_experiment_report(analysis):
                 f"{stats['completed']} ({win_rate:.1f}%) | "
                 f"میانگین خالص {average:+.3f}%"
             )
+        lines.append("")
+
+    blocker_reports = analysis.get("blocker_breakdown", [])
+    if blocker_reports:
+        lines.extend([
+            "🔎 عملکرد موج‌ها بر اساس علت رد موتور اصلی:",
+            "هر موج فقط یک‌بار شمرده شده؛ مثبت/منفی بر اساس بازده خالص است.",
+        ])
+        for blocker in blocker_reports:
+            directions = blocker["directions"]
+            lines.append(
+                f"• {blocker['blocker']}: {blocker['waves']} موج "
+                f"(لانگ {directions['long']} | شورت {directions['short']})"
+            )
+            for horizon in HORIZONS:
+                stats = blocker["horizons"][f"{horizon}m"]
+                gross = stats["average_gross_pct"]
+                net = stats["average_net_pct"]
+                if stats["completed"]:
+                    gross_text = (
+                        f"{gross:+.3f}%" if gross is not None else "ناموجود"
+                    )
+                    net_text = (
+                        f"{net:+.3f}%" if net is not None else "ناموجود"
+                    )
+                    lines.append(
+                        f"  {horizon}m: تکمیل {stats['completed']} | "
+                        f"مثبت/منفی/خنثی {stats['positive']}/"
+                        f"{stats['negative']}/{stats['flat']} | "
+                        f"خام {gross_text} | خالص {net_text} | "
+                        f"در انتظار {stats['pending']}"
+                    )
+                else:
+                    lines.append(
+                        f"  {horizon}m: تکمیل 0 | در انتظار {stats['pending']}"
+                    )
         lines.append("")
 
     lines.extend([
