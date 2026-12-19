@@ -137,7 +137,7 @@ class ShadowExperimentTests(unittest.TestCase):
         self.assertEqual(
             by_direction["SHORT"], ["short-5", "short-15"]
         )
-        self.assertEqual(len(analyze_shadow_variants(rows)["independent_waves"]), 2)
+        self.assertEqual(analyze_shadow_variants(rows)["independent_waves"], 2)
 
     def test_variants_relax_only_the_selected_gate(self):
         result = analyze_shadow_variants(self.rows)
