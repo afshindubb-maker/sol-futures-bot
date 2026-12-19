@@ -79,8 +79,20 @@ def _utc_timestamp(value):
         return None
 
 
-def _wave_anchors(rows):
-    """Match the bot's wave rule: same direction, at most ten minutes apart."""
+def group_shadow_waves(rows, max_gap_seconds=WAVE_GAP_SECONDS):
+    """Group LONG and SHORT candidates on independent ten-minute timelines.
+
+    An opposite-direction candidate must not split an otherwise continuous
+    wave. Only the time since the previous candidate of the SAME direction
+    determines whether that direction starts a new wave.
+    """
+    try:
+        max_gap_seconds = float(max_gap_seconds)
+    except (TypeError, ValueError):
+        max_gap_seconds = WAVE_GAP_SECONDS
+    if not math.isfinite(max_gap_seconds) or max_gap_seconds < 0:
+        max_gap_seconds = WAVE_GAP_SECONDS
+
     ordered = []
     for index, row in enumerate(rows):
         stamp = _utc_timestamp(row.get("candle_close_time_utc"))
@@ -89,22 +101,27 @@ def _wave_anchors(rows):
             continue
         ordered.append((stamp, index, direction, row))
 
-    anchors = []
-    current_direction = None
-    previous_stamp = None
+    # Each direction has its own previous timestamp and active wave.
+    active_by_direction = {}
+    groups = []
     for stamp, _, direction, row in sorted(
         ordered, key=lambda item: (item[0], item[1])
     ):
-        starts_new_wave = (
-            previous_stamp is None
-            or direction != current_direction
-            or stamp - previous_stamp > WAVE_GAP_SECONDS
-        )
-        if starts_new_wave:
-            anchors.append(row)
-        current_direction = direction
-        previous_stamp = stamp
-    return anchors
+        active = active_by_direction.get(direction)
+        if active is None or stamp - active[0] > max_gap_seconds:
+            group = [row]
+            groups.append(group)
+        else:
+            group = active[1]
+            group.append(row)
+        active_by_direction[direction] = (stamp, group)
+
+    return groups
+
+
+def _wave_anchors(rows):
+    """Return one first-sample representative for every directional wave."""
+    return [group[0] for group in group_shadow_waves(rows)]
 
 
 def _passes_variant(row, variant):
