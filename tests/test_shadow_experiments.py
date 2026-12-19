@@ -139,6 +139,46 @@ class ShadowExperimentTests(unittest.TestCase):
         self.assertEqual(score_15m["negative"], 1)
         self.assertAlmostEqual(score_15m["average_net_pct"], -0.05, places=6)
 
+    def test_blocker_results_are_split_by_direction(self):
+        rows = [
+            make_row(
+                0,
+                direction="LONG",
+                entry_gate_blocker="امتیاز ناکافی",
+                return_15m_pct="0.30",
+                outcome_15m="POSITIVE",
+            ),
+            make_row(
+                20,
+                direction="SHORT",
+                long_score="1",
+                short_score="4",
+                short_dmi_ok="TRUE",
+                vwap_position="BELOW",
+                short_confirmation="TRUE",
+                entry_gate_blocker="امتیاز ناکافی",
+                return_15m_pct="-0.30",
+                outcome_15m="NEGATIVE",
+            ),
+        ]
+        result = analyze_shadow_variants(rows)
+        blocker = result["blocker_breakdown"][0]
+
+        self.assertEqual(blocker["waves"], 2)
+        self.assertEqual(blocker["directions"], {"long": 1, "short": 1})
+        self.assertEqual(blocker["by_direction"]["LONG"]["waves"], 1)
+        self.assertEqual(blocker["by_direction"]["SHORT"]["waves"], 1)
+        self.assertAlmostEqual(
+            blocker["by_direction"]["LONG"]["horizons"]["15m"]["average_net_pct"],
+            0.20,
+            places=6,
+        )
+        self.assertAlmostEqual(
+            blocker["by_direction"]["SHORT"]["horizons"]["15m"]["average_net_pct"],
+            -0.40,
+            places=6,
+        )
+
     def test_legacy_rows_without_wave_columns_are_supported(self):
         result = analyze_shadow_variants([make_row(0)])
         self.assertEqual(result["independent_waves"], 1)
@@ -165,6 +205,7 @@ class ShadowExperimentTests(unittest.TestCase):
         self.assertIn("موج مستقل: 5", report)
         self.assertIn("عملکرد موج‌ها بر اساس علت رد موتور اصلی", report)
         self.assertIn("حجم تأیید نشده", report)
+        self.assertIn("↳ لانگ", report)
         self.assertIn("نمایندهٔ تمام وضعیت‌های بازار نیست", report)
         self.assertIn("هیچ فیلتر اصلی تغییر نکرده", report)
 
