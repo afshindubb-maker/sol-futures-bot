@@ -2898,6 +2898,17 @@ async def news_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------------------------------------------------------------------------
 # Main multi-timeframe analysis with daily VWAP confirmation
 # ---------------------------------------------------------------------------
+def _optional_finite_float(value):
+    """Convert optional numeric metrics without crashing on an omitted field."""
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def analyze_market():
     """Analyze SOL and add Bitcoin context without changing existing SOL entry gates."""
     with ThreadPoolExecutor(max_workers=16) as executor:
@@ -3197,7 +3208,9 @@ def analyze_market():
     if oi_data:
         result.update({
             "oi_change_sol_pct": float(oi_data["change_oi_sol_pct"]),
-            "oi_change_usd_pct": float(oi_data["change_oi_usd_pct"]),
+            "oi_change_usd_pct": _optional_finite_float(
+                oi_data.get("change_oi_usd_pct")
+            ),
             "oi_interval_bias": oi_data["interval_bias"],
             "oi_rising_intervals": int(oi_data["rising_intervals"]),
             "oi_falling_intervals": int(oi_data["falling_intervals"]),
