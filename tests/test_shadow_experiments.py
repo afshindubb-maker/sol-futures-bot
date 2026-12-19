@@ -31,6 +31,7 @@ def make_row(minutes, **overrides):
         "long_confirmation": "TRUE",
         "short_confirmation": "FALSE",
         "estimated_round_trip_cost_pct": "0.10",
+        "entry_gate_blocker": "نامشخص",
         "return_15m_pct": "0.30",
         "outcome_15m": "POSITIVE",
         "return_15m_net_pct": "",
@@ -48,10 +49,20 @@ def make_row(minutes, **overrides):
 class ShadowExperimentTests(unittest.TestCase):
     def setUp(self):
         self.rows = [
-            make_row(0),
-            make_row(15, long_score="3"),
-            make_row(30, volume_ok="FALSE", volume_ratio="1.05"),
-            make_row(45, adx_5m="16", adx_15m="16"),
+            make_row(0, entry_gate_blocker="حجم تأیید نشده"),
+            make_row(15, long_score="3", entry_gate_blocker="امتیاز ناکافی"),
+            make_row(
+                30,
+                volume_ok="FALSE",
+                volume_ratio="1.05",
+                entry_gate_blocker="حجم تأیید نشده",
+            ),
+            make_row(
+                45,
+                adx_5m="16",
+                adx_15m="16",
+                entry_gate_blocker="قدرت ADX کافی نیست",
+            ),
             make_row(
                 60,
                 long_score="3",
@@ -59,6 +70,7 @@ class ShadowExperimentTests(unittest.TestCase):
                 volume_ratio="1.05",
                 adx_5m="15",
                 adx_15m="15",
+                entry_gate_blocker="امتیاز ناکافی",
                 return_15m_pct="-0.20",
                 outcome_15m="NEGATIVE",
                 return_30m_pct="-0.20",
@@ -75,6 +87,7 @@ class ShadowExperimentTests(unittest.TestCase):
                 volume_ratio="2.00",
                 adx_5m="30",
                 adx_15m="30",
+                entry_gate_blocker="حجم تأیید نشده",
                 return_15m_pct="50",
                 outcome_15m="POSITIVE",
             ),
@@ -103,6 +116,29 @@ class ShadowExperimentTests(unittest.TestCase):
         self.assertEqual(stats["negative"], 1)
         self.assertAlmostEqual(stats["average_net_pct"], 0.10, places=6)
 
+    def test_blocker_breakdown_uses_only_wave_anchors_and_net_returns(self):
+        result = analyze_shadow_variants(self.rows)
+        by_blocker = {
+            item["blocker"]: item for item in result["blocker_breakdown"]
+        }
+
+        volume = by_blocker["حجم تأیید نشده"]
+        self.assertEqual(volume["waves"], 2)
+        self.assertEqual(volume["directions"]["long"], 2)
+        volume_15m = volume["horizons"]["15m"]
+        self.assertEqual(volume_15m["completed"], 2)
+        self.assertEqual(volume_15m["positive"], 2)
+        self.assertEqual(volume_15m["negative"], 0)
+        self.assertAlmostEqual(volume_15m["average_net_pct"], 0.20, places=6)
+
+        score = by_blocker["امتیاز ناکافی"]
+        self.assertEqual(score["waves"], 2)
+        score_15m = score["horizons"]["15m"]
+        self.assertEqual(score_15m["completed"], 2)
+        self.assertEqual(score_15m["positive"], 1)
+        self.assertEqual(score_15m["negative"], 1)
+        self.assertAlmostEqual(score_15m["average_net_pct"], -0.05, places=6)
+
     def test_legacy_rows_without_wave_columns_are_supported(self):
         result = analyze_shadow_variants([make_row(0)])
         self.assertEqual(result["independent_waves"], 1)
@@ -127,6 +163,8 @@ class ShadowExperimentTests(unittest.TestCase):
 
             report = build_shadow_experiment_report(path)
         self.assertIn("موج مستقل: 5", report)
+        self.assertIn("عملکرد موج‌ها بر اساس علت رد موتور اصلی", report)
+        self.assertIn("حجم تأیید نشده", report)
         self.assertIn("نمایندهٔ تمام وضعیت‌های بازار نیست", report)
         self.assertIn("هیچ فیلتر اصلی تغییر نکرده", report)
 
