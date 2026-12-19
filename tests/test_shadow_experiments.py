@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from shadow_experiments import (
     analyze_shadow_variants,
     build_shadow_experiment_report,
+    group_shadow_waves,
 )
 
 
@@ -92,6 +93,51 @@ class ShadowExperimentTests(unittest.TestCase):
                 outcome_15m="POSITIVE",
             ),
         ]
+
+    def test_opposite_direction_does_not_split_same_direction_wave(self):
+        rows = [
+            make_row(0, sample_id="long-0", direction="LONG"),
+            make_row(
+                5,
+                sample_id="short-5",
+                direction="SHORT",
+                long_score="1",
+                short_score="4",
+                vwap_position="BELOW",
+                long_dmi_ok="FALSE",
+                short_dmi_ok="TRUE",
+                long_confirmation="FALSE",
+                short_confirmation="TRUE",
+            ),
+            make_row(10, sample_id="long-10", direction="LONG"),
+            make_row(
+                15,
+                sample_id="short-15",
+                direction="SHORT",
+                long_score="1",
+                short_score="4",
+                vwap_position="BELOW",
+                long_dmi_ok="FALSE",
+                short_dmi_ok="TRUE",
+                long_confirmation="FALSE",
+                short_confirmation="TRUE",
+            ),
+            make_row(20, sample_id="long-20", direction="LONG"),
+        ]
+
+        groups = group_shadow_waves(rows)
+        self.assertEqual(len(groups), 2)
+        by_direction = {
+            group[0]["direction"]: [row["sample_id"] for row in group]
+            for group in groups
+        }
+        self.assertEqual(
+            by_direction["LONG"], ["long-0", "long-10", "long-20"]
+        )
+        self.assertEqual(
+            by_direction["SHORT"], ["short-5", "short-15"]
+        )
+        self.assertEqual(len(analyze_shadow_variants(rows)["independent_waves"]), 2)
 
     def test_variants_relax_only_the_selected_gate(self):
         result = analyze_shadow_variants(self.rows)
