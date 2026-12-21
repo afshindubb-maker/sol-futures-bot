@@ -41,7 +41,15 @@ class EntryGateTests(unittest.TestCase):
                 self.assertEqual(result[1], "NEUTRAL")
 
     def test_short_requires_score_of_four_and_directional_lead(self):
-        result = self.evaluate(long_score=2, short_score=4, vwap_position="BELOW")
+        result = self.evaluate(
+            long_score=2,
+            short_score=4,
+            vwap_position="BELOW",
+            plus_di_5m=20.0,
+            minus_di_5m=30.0,
+            plus_di_15m=18.0,
+            minus_di_15m=28.0,
+        )
         self.assertEqual(result[0], "SHORT")
         self.assertEqual(result[1], "SHORT")
 
@@ -119,6 +127,10 @@ class EntryGateTests(unittest.TestCase):
             short_score=4,
             vwap_position="BELOW",
             confirmation_available=False,
+            plus_di_5m=20.0,
+            minus_di_5m=30.0,
+            plus_di_15m=18.0,
+            minus_di_15m=28.0,
         )
         self.assertEqual(unavailable[0], "DATA_UNAVAILABLE")
 
@@ -127,6 +139,10 @@ class EntryGateTests(unittest.TestCase):
             short_score=4,
             vwap_position="BELOW",
             short_confirmation=False,
+            plus_di_5m=20.0,
+            minus_di_5m=30.0,
+            plus_di_15m=18.0,
+            minus_di_15m=28.0,
         )
         self.assertEqual(incomplete[0], "WAIT_CONFIRMATION")
 
