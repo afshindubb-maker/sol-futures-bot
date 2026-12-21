@@ -116,6 +116,8 @@ class EntryGateTests(unittest.TestCase):
             long_score=2,
             short_score=4,
             vwap_position="BELOW",
+            plus_di_5m=20.0,
+            minus_di_5m=30.0,
             plus_di_15m=22.0,
             minus_di_15m=22.0,
         )
