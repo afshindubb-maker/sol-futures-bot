@@ -39,6 +39,7 @@ from telegram.error import InvalidToken
 
 from market_intelligence import append_market_intelligence_csv, build_market_intelligence, format_market_intelligence
 from shadow_experiments import build_shadow_experiment_report, group_shadow_waves
+from telegram_report_utils import split_telegram_message
 from cross_market import format_bitcoin_context, summarize_bitcoin_context
 from risk_management import format_leverage_plan, parse_risk_limits, recommend_leverage
 from toobit_account import (
@@ -4869,12 +4870,47 @@ async def market_intel_csv(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def shadow_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # Keep report generation errors separate from Telegram delivery errors.
     try:
         message = await asyncio.to_thread(build_shadow_summary)
-        await update.message.reply_text(message)
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("گزارش Shadow خالی یا نامعتبر ساخته شد")
+        chunks = split_telegram_message(message.strip(), max_chars=3500)
+        if not chunks:
+            raise ValueError("تقسیم گزارش Shadow هیچ بخشی تولید نکرد")
     except Exception:
-        logger.exception("shadow_summary_failed")
-        await update.message.reply_text("ساخت گزارش Shadow ناموفق بود؛ Logs سرویس را بررسی کن.")
+        logger.exception("shadow_summary_build_failed")
+        try:
+            await update.message.reply_text(
+                "محاسبه گزارش Shadow ناموفق بود؛ جزئیات خطا در Logs ثبت شد."
+            )
+        except Exception:
+            logger.exception("shadow_summary_build_error_notice_send_failed")
+        return
+
+    for part_number, chunk in enumerate(chunks, start=1):
+        try:
+            await update.message.reply_text(chunk)
+        except Exception:
+            logger.exception(
+                "shadow_summary_send_failed part=%d total_parts=%d",
+                part_number,
+                len(chunks),
+            )
+            try:
+                await update.message.reply_text(
+                    f"ارسال گزارش Shadow در بخش {part_number} از {len(chunks)} متوقف شد؛ "
+                    "لطفاً دوباره /shadow_summary را اجرا کن."
+                )
+            except Exception:
+                logger.exception("shadow_summary_send_error_notice_failed")
+            return
+
+    logger.info(
+        "shadow_summary_sent parts=%d total_chars=%d",
+        len(chunks),
+        len(message),
+    )
 
 
 async def shadow_csv(update: Update, context: ContextTypes.DEFAULT_TYPE):
