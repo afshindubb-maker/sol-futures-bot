@@ -40,6 +40,7 @@ from telegram.error import InvalidToken
 from market_intelligence import append_market_intelligence_csv, build_market_intelligence, format_market_intelligence
 from shadow_experiments import build_shadow_experiment_report, group_shadow_waves
 from telegram_report_utils import split_telegram_message
+from exit_research import classify_first_sl_tp1_touch
 from cross_market import format_bitcoin_context, summarize_bitcoin_context
 from risk_management import format_leverage_plan, parse_risk_limits, recommend_leverage
 from toobit_account import (
@@ -278,7 +279,8 @@ DIAGNOSTICS_FIELDS = [
 SHADOW_FIELDS = [
     "sample_id", "recorded_at_utc", "candle_close_time_utc",
     "symbol", "direction", "candidate_trigger", "entry_reference",
-    "entry_price", "actual_direction", "actual_bias", "entry_gate_blocker",
+    "entry_price", "atr_5m_at_entry", "sl_1_5atr_price", "tp1_1_5atr_price",
+    "actual_direction", "actual_bias", "entry_gate_blocker",
     "estimated_round_trip_cost_pct",
     "wave_id", "wave_anchor_sample_id", "wave_member_count", "wave_position",
     "long_score", "short_score", "volume_ok", "volume_ratio",
@@ -295,10 +297,13 @@ SHADOW_FIELDS = [
     "btc_cvd_net_delta_pct", "btc_cvd_direction",
     "exit_15m_price", "exit_15m_time_utc", "return_15m_pct", "outcome_15m",
     "mfe_15m_pct", "mae_15m_pct", "return_15m_net_pct", "outcome_15m_net",
+    "sl_tp1_first_touch_15m", "sl_tp1_first_touch_15m_candle_open_utc",
     "exit_30m_price", "exit_30m_time_utc", "return_30m_pct", "outcome_30m",
     "mfe_30m_pct", "mae_30m_pct", "return_30m_net_pct", "outcome_30m_net",
+    "sl_tp1_first_touch_30m", "sl_tp1_first_touch_30m_candle_open_utc",
     "exit_60m_price", "exit_60m_time_utc", "return_60m_pct", "outcome_60m",
     "mfe_60m_pct", "mae_60m_pct", "return_60m_net_pct", "outcome_60m_net",
+    "sl_tp1_first_touch_60m", "sl_tp1_first_touch_60m_candle_open_utc",
 ]
 SHADOW_HORIZONS_MINUTES = (15, 30, 60)
 # Consecutive candidates of the same direction, no more than ten minutes
@@ -2001,6 +2006,22 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
         int(candle_open_ms) + INTERVAL_MS["5m"]
     ) / 1000.0
     sample_id = f"{TOOBIT_SYMBOL}:{direction}:{int(candle_open_ms)}"
+    try:
+        atr_at_entry = float(data.get("atr", ""))
+        if not math.isfinite(atr_at_entry) or atr_at_entry <= 0:
+            atr_at_entry = None
+    except (TypeError, ValueError, OverflowError):
+        atr_at_entry = None
+    barrier_distance = 1.5 * atr_at_entry if atr_at_entry is not None else None
+    if barrier_distance is not None and direction == "LONG":
+        sl_1_5atr = float(entry_price) - barrier_distance
+        tp1_1_5atr = float(entry_price) + barrier_distance
+    elif barrier_distance is not None:
+        sl_1_5atr = float(entry_price) + barrier_distance
+        tp1_1_5atr = float(entry_price) - barrier_distance
+    else:
+        sl_1_5atr = None
+        tp1_1_5atr = None
     oi_pct = data.get("oi_change_sol_pct", "")
     cvd_pct = data.get("cvd_net_delta_pct", "")
     btc_context = data.get("btc_context") if isinstance(data.get("btc_context"), dict) else {}
@@ -2015,6 +2036,9 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
         "candidate_trigger": "DMI_5M_15M_AND_NET_CVD_DIRECTION",
         "entry_reference": "CLOSED_5M_CANDLE_CLOSE",
         "entry_price": f"{float(entry_price):.10f}",
+        "atr_5m_at_entry": f"{atr_at_entry:.10f}" if atr_at_entry is not None else "",
+        "sl_1_5atr_price": f"{sl_1_5atr:.10f}" if sl_1_5atr is not None else "",
+        "tp1_1_5atr_price": f"{tp1_1_5atr:.10f}" if tp1_1_5atr is not None else "",
         "actual_direction": data.get("direction", ""),
         "actual_bias": data.get("bias", ""),
         "entry_gate_blocker": _shadow_candidate_blocker(data, direction),
@@ -2195,6 +2219,7 @@ def update_shadow_testing(data, five_minute_frame):
     candle_end_ms = candle_end_ms[valid_ends].astype("int64")
     closed_candles = five_minute_frame.loc[valid_ends].copy()
     closed_candles["_end_ms"] = candle_end_ms
+    closed_candles["_open_ms"] = pd.to_numeric(closed_candles["time"], errors="coerce")
     closed_candles = closed_candles.sort_values("_end_ms")
 
     detected = len(candidates)
@@ -2288,19 +2313,58 @@ def update_shadow_testing(data, five_minute_frame):
                 except (TypeError, ValueError):
                     pass
 
-                # Compute MFE/MAE from future completed 5m candle highs/lows.
-                if exit_ms is not None and (not row.get(mfe_key) or not row.get(mae_key)):
+                if exit_ms is not None:
+                    # Only use complete bars beginning at or after the entry
+                    # candle close. A gap must not be interpreted as "no hit".
                     path_candles = closed_candles[
-                        (closed_candles["_end_ms"] > start_ms)
+                        (closed_candles["_open_ms"] >= start_ms)
                         & (closed_candles["_end_ms"] <= exit_ms)
                     ]
-                    mfe, mae = _shadow_directional_excursions(
-                        direction, entry, path_candles
-                    )
-                    if mfe is not None and mae is not None:
-                        row[mfe_key] = f"{mfe:+.6f}"
-                        row[mae_key] = f"{mae:+.6f}"
+
+                    # Research the first touch of the current 1.5-ATR SL/TP1.
+                    # If both levels occur in one 5m bar, keep the result ambiguous.
+                    barrier_key = f"sl_tp1_first_touch_{suffix}"
+                    barrier_time_key = f"sl_tp1_first_touch_{suffix}_candle_open_utc"
+                    if not row.get(barrier_key):
+                        try:
+                            entry_atr = float(row.get("atr_5m_at_entry", ""))
+                        except (TypeError, ValueError):
+                            entry_atr = None
+
+                        expected_opens = list(range(
+                            start_ms, exit_ms, INTERVAL_MS["5m"]
+                        ))
+                        actual_opens = {
+                            int(value)
+                            for value in path_candles["_open_ms"].dropna().tolist()
+                        }
+                        if not expected_opens or any(
+                            stamp not in actual_opens for stamp in expected_opens
+                        ):
+                            barrier_status, hit_open_ms = "DATA_GAP", None
+                        else:
+                            barrier_status, hit_open_ms = classify_first_sl_tp1_touch(
+                                direction,
+                                entry,
+                                entry_atr,
+                                path_candles[["time", "high", "low"]].to_dict("records"),
+                            )
+                        row[barrier_key] = barrier_status
+                        if hit_open_ms is not None:
+                            row[barrier_time_key] = _shadow_utc_iso(
+                                hit_open_ms / 1000.0
+                            )
                         row_changed = True
+
+                    # MFE/MAE remain separate maximum-excursion statistics.
+                    if not row.get(mfe_key) or not row.get(mae_key):
+                        mfe, mae = _shadow_directional_excursions(
+                            direction, entry, path_candles
+                        )
+                        if mfe is not None and mae is not None:
+                            row[mfe_key] = f"{mfe:+.6f}"
+                            row[mae_key] = f"{mae:+.6f}"
+                            row_changed = True
 
             if row_changed:
                 updated += 1
@@ -4844,6 +4908,29 @@ def build_shadow_summary(path=SHADOW_FILE):
             )
 
     lines.extend([
+        "━━━━━━━━━━━━━━",
+        "⚖️ اولین برخورد به SL یا TP1 با فاصله ۱٫۵ برابر ATR (آزمایش پژوهشی):",
+    ])
+    for horizon in SHADOW_HORIZONS_MINUTES:
+        suffix = f"{horizon}m"
+        status_counts = Counter(
+            str(row.get(f"sl_tp1_first_touch_{suffix}") or "").strip()
+            for row in anchors
+            if str(row.get(f"sl_tp1_first_touch_{suffix}") or "").strip()
+        )
+        if status_counts:
+            lines.append(
+                f"• {horizon}m: "
+                + " | ".join(
+                    f"{label}: {count}"
+                    for label, count in status_counts.most_common()
+                )
+            )
+        else:
+            lines.append(f"• {horizon}m: دادهٔ برخورد هنوز ثبت نشده است")
+    lines.extend([
+        "نتیجهٔ AMBIGUOUS_SAME_CANDLE یعنی SL و TP1 در یک کندل ۵دقیقه‌ای لمس شده‌اند و ترتیب داخل کندل مشخص نیست.",
+        "این آزمون فقط برای نامزدهای Shadow جدیدی است که ATR زمان ورودشان ذخیره شده؛ رکوردهای قدیمی قابل بازسازی کامل نیستند.",
         "━━━━━━━━━━━━━━",
         "📌 MFE = بیشترین حرکت مساعد و MAE = بیشترین حرکت نامساعد بر اساس High/Low کندل‌های بسته‌شده است.",
         "⚠️ هر موج فقط با اولین نامزد سنجیده می‌شود تا فرصت‌های متوالی و هم‌پوشان، نمونه مستقل شمرده نشوند.",
