@@ -2,3 +2,4 @@
 signals.csv
 __pycache__/
 *.pyc
+market_intelligence.csv
