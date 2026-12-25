@@ -2533,6 +2533,19 @@ def _news_classify_article(article):
         else:
             sentiment = "NEUTRAL"
 
+    # Retrospective roundups may mention old hacks and crashes. They are not
+    # fresh market-moving incidents and must not inherit HIGH security severity.
+    retrospective_terms = (
+        "year in review", "year-end review", "year end review",
+        "biggest stories of", "top stories of", "look back at",
+        "looking back at", "stories that defined", "annual recap",
+        "yearly recap", "2026 recap", "2025 recap",
+    )
+    if relevant and any(term in text for term in retrospective_terms):
+        category = "RECAP"
+        severity = "LOW"
+        sentiment = "NEUTRAL"
+
     if _news_domain_matches(domain, NEWS_PRIMARY_DOMAINS):
         source_trust = "PRIMARY"
     elif _news_domain_matches(domain, NEWS_TRUSTED_PUBLISHERS):
@@ -2851,46 +2864,122 @@ def get_news_context():
     }
 
 
+def _news_display_rank(item):
+    """Sort display candidates by impact, source confidence, SOL relevance, then age."""
+    severity_order = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 0}
+    verification_order = {
+        "PRIMARY_SOURCE": 3,
+        "MULTIPLE_PUBLISHERS": 2,
+        "SINGLE_SOURCE": 1,
+    }
+    relevance_order = {
+        "SOL_DIRECT": 3,
+        "CRYPTO_SECURITY": 2,
+        "CRYPTO_MARKET": 1,
+    }
+    return (
+        severity_order.get(item.get("severity"), 0),
+        verification_order.get(item.get("verification"), 0),
+        relevance_order.get(item.get("relevance"), 0),
+        int(item.get("published_ts", 0) or 0),
+    )
+
+
+def _news_is_displayable(item):
+    """Only show material crypto stories from recognized publishers or primary sources."""
+    if item.get("relevance") == "IRRELEVANT" or item.get("entity") == "GENERAL":
+        return False
+    if item.get("category") == "RECAP":
+        return False
+    if item.get("severity") not in {"MEDIUM", "HIGH", "CRITICAL"}:
+        return False
+    if item.get("source_trust") not in {"PRIMARY", "PUBLISHER"}:
+        return False
+    if item.get("severity") == "MEDIUM" and item.get("verification") == "SINGLE_SOURCE":
+        return False
+    return True
+
+
+def _news_compact_summary(item, limit=230):
+    """Keep the publisher's extractive summary to at most two short sentences."""
+    summary = _news_clean_text(item.get("summary", ""), 900)
+    if not summary:
+        return "خلاصهٔ ناشر در فید خبری موجود نیست."
+    sentences = [
+        part.strip()
+        for part in re.split(r"(?<=[.!?])\s+", summary)
+        if part.strip()
+    ]
+    compact = " ".join(sentences[:2]) if sentences else summary
+    if len(compact) > limit:
+        compact = compact[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+    return compact
+
+
 def format_news_context(news_context, max_items=3):
     if not news_context.get("fresh"):
         return (
-            "📰 اخبار و فاندامنتال (۷۲ ساعت اخیر)\n"
+            "📰 خبرهای مهم بازار (۷۲ ساعت اخیر)\n"
             "وضعیت: منابع خبری تازه در دسترس نیستند.\n"
             "⛔ تا تازه‌شدن بررسی خبر، ورود جدید مجاز نیست.\n"
         )
+
     bias_labels = {
-        "BULLISH": "تمایل خبری مثبت",
-        "BEARISH": "تمایل خبری منفی",
-        "MIXED": "اخبار متناقض",
+        "BULLISH": "مثبت",
+        "BEARISH": "منفی",
+        "MIXED": "متناقض",
         "NEUTRAL": "بدون جهت غالب",
     }
+    raw_items = news_context.get("items", [])
+    candidates = [
+        item for item in raw_items
+        if isinstance(item, dict) and _news_is_displayable(item)
+    ]
+    candidates.sort(key=_news_display_rank, reverse=True)
+    try:
+        display_limit = max(0, min(3, int(max_items)))
+    except (TypeError, ValueError, OverflowError):
+        display_limit = 3
+    selected = candidates[:display_limit]
+
     message = (
-        "📰 اخبار و فاندامنتال (۷۲ ساعت اخیر)\n"
-        f"تمایل خبری: {bias_labels.get(news_context.get('bias'), 'نامشخص')}\n"
-        f"جهت خبرهای مهمِ تأییدشده: {bias_labels.get(news_context.get('verified_bias'), 'نامشخص')}\n"
-        f"هم‌راستایی با تحلیل تکنیکال: {news_context.get('alignment_label', 'در حال ارزیابی')}\n"
-        f"شدت مهم‌ترین خبر: {news_context.get('highest_severity', 'نامشخص')}\n"
-        f"خبرهای مرتبط: {news_context.get('recent_count', 0)} | منابع سالم: {news_context.get('healthy_sources', 0)}\n"
+        "📰 خبرهای مهم و معتبر بازار (۷۲ ساعت اخیر)\n"
+        f"تمایل خبری: {bias_labels.get(news_context.get('bias'), 'نامشخص')} | "
+        f"جهت تأییدشده: {bias_labels.get(news_context.get('verified_bias'), 'نامشخص')}\n"
+        f"خبرهای مرتبط: {news_context.get('recent_count', 0)} | "
+        f"منابع سالم: {news_context.get('healthy_sources', 0)}\n"
     )
-    for item in news_context.get("items", [])[:max_items]:
-        verification = {
-            "PRIMARY_SOURCE": "منبع رسمی",
-            "MULTIPLE_PUBLISHERS": "پوشش چند رسانه",
-            "SINGLE_SOURCE": "تک‌منبعی؛ تأیید مستقل نشده",
-        }.get(item.get("verification"), "وضعیت منبع نامشخص")
-        summary = _news_clean_text(item.get("summary", ""), 420)
-        message += (
-            f"• [{item.get('severity', 'LOW')}] {item.get('title', '')}\n"
-            f"  منبع: {item.get('source_name', item.get('feed_name', 'نامشخص'))} | {verification}\n"
-            + (f"  خلاصه: {summary}\n" if summary else "")
-            + f"  {item.get('url', '')}\n"
+
+    verification_labels = {
+        "PRIMARY_SOURCE": "منبع رسمی",
+        "MULTIPLE_PUBLISHERS": "تأیید چندمنبعی",
+        "SINGLE_SOURCE": "تک‌منبعی؛ تأیید مستقل نشده",
+    }
+    for item in selected:
+        severity = item.get("severity", "MEDIUM")
+        source = _news_clean_text(
+            item.get("source_name") or item.get("feed_name") or "منبع نامشخص",
+            70,
         )
-    if not news_context.get("items"):
-        message += "خبر مرتبطی در بازه بررسی‌شده پیدا نشد.\n"
+        title = _news_clean_text(item.get("title", ""), 180)
+        verification = verification_labels.get(
+            item.get("verification"), "اعتبار منبع نامشخص"
+        )
+        summary = _news_compact_summary(item)
+        url = str(item.get("url") or "").strip()
+        message += (
+            f"• [{severity}] {source} — {title}\n"
+            f"  چکیده: {summary} | {verification}\n"
+            f"  لینک: {url}\n"
+        )
+
+    if not selected:
+        message += "خبر مهم و معتبرِ قابل‌نمایش در این بازه پیدا نشد.\n"
+
     if news_context.get("block_entries"):
         message += f"⛔ فیلتر خبری: {news_context.get('block_reason', 'ورود متوقف است')}\n"
     else:
-        message += "✅ فیلتر خبر تازه است؛ خبرهای متوسط صرفاً در کنار تحلیل تکنیکال ارزیابی می‌شوند.\n"
+        message += "✅ فیلتر تازگی خبر فعال است؛ خبرهای تأییدنشده به‌تنهایی مبنای ورود نیستند.\n"
     return message
 
 
@@ -2912,35 +3001,43 @@ async def send_news_alerts(context: ContextTypes.DEFAULT_TYPE):
             if item.get("severity") in {"HIGH", "CRITICAL"}
             and item.get("relevance") != "IRRELEVANT"
             and item.get("entity") != "GENERAL"
+            and item.get("category") != "RECAP"
+            and item.get("verification") in {"PRIMARY_SOURCE", "MULTIPLE_PUBLISHERS"}
             and item.get("id") not in NEWS_ALERTED_IDS
         ]
-    candidates.sort(key=lambda item: (item.get("severity") == "CRITICAL", item.get("published_ts", 0)), reverse=True)
+    candidates.sort(key=_news_display_rank, reverse=True)
     sent_count = 0
     for item in candidates[:NEWS_ALERT_LIMIT_PER_REFRESH]:
-        verification = {
-            "PRIMARY_SOURCE": "منبع رسمی",
-            "MULTIPLE_PUBLISHERS": "پوشش چند رسانه‌ای",
-            "SINGLE_SOURCE": "گزارش تک‌منبعی؛ هنوز مستقل تأیید نشده",
-        }.get(item.get("verification"), "اعتبار منبع نامشخص")
-        published = datetime.fromtimestamp(item.get("published_ts", 0), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        summary = _news_clean_text(item.get("summary", ""), 1000)
-        relevance_label = "مستقیم مرتبط با SOL" if item.get("relevance") == "SOL_DIRECT" else "رویداد امنیتی رمزارز" if item.get("relevance") == "CRYPTO_SECURITY" else "زمینه عمومی رمزارز"
+        verification = (
+            "منبع رسمی"
+            if item.get("verification") == "PRIMARY_SOURCE"
+            else "تأیید چندمنبعی"
+        )
+        source = _news_clean_text(
+            item.get("source_name") or item.get("feed_name") or "منبع نامشخص",
+            70,
+        )
+        title = _news_clean_text(item.get("title", ""), 180)
+        summary = _news_compact_summary(item)
+        published = datetime.fromtimestamp(
+            item.get("published_ts", 0), timezone.utc
+        ).strftime("%Y-%m-%d %H:%M UTC")
         message = (
-            f"🚨 خبر مهم بازار رمزارزها | {item.get('severity')}\n"
-            f"ارتباط: {relevance_label}\n"
-            f"موضوع: {item.get('category')} | دارایی/نهاد: {item.get('entity')}\n"
-            f"{item.get('title', '')}\n"
-            + (f"خلاصه: {summary}\n" if summary else "")
-            + f"منبع: {item.get('source_name', item.get('feed_name', 'نامشخص'))}\n"
-            f"اعتبارسنجی: {verification}\n"
-            f"زمان انتشار: {published}\n"
-            f"لینک: {item.get('url', '')}\n"
-            "⚠️ این خبر یک فاکتور تحلیل است؛ به‌تنهایی دستور معامله نیست."
+            f"🚨 خبر مهم بازار | {item.get('severity')}\\n"
+            f"{source} · {verification} · {published}\\n"
+            f"{title}\\n"
+            f"چکیده: {summary}\\n"
+            f"لینک: {item.get('url', '')}\\n"
+            "⚠️ خبر به‌تنهایی دستور معامله نیست."
         )
         delivered = False
         for chat_id in list(CHAT_IDS):
             try:
-                await context.bot.send_message(chat_id=chat_id, text=message, disable_web_page_preview=True)
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=message,
+                    disable_web_page_preview=True,
+                )
                 delivered = True
             except Exception:
                 logger.exception("news_alert_send_failed")
@@ -2959,7 +3056,7 @@ async def news_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         await asyncio.to_thread(refresh_news, False)
         news_context = get_news_context()
-        message = format_news_context(news_context, max_items=8)
+        message = format_news_context(news_context, max_items=3)
         await _reply_in_chunks(update.message, message, reply_markup=MAIN_MENU)
     except Exception:
         logger.exception("news_command_failed")
