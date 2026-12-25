@@ -247,7 +247,7 @@ class ICTFeatureTests(unittest.TestCase):
         self.assertTrue(result["wide_range_high_volume"])
 
     def test_ict_session_windows_use_dst_aware_local_time(self):
-        july_2026_11_utc_ms = 1_782_902_400_000
+        july_2026_11_utc_ms = 1_782_903_600_000
         result = _ict_session_context(july_2026_11_utc_ms)
         self.assertEqual(result["status"], "OK")
         self.assertTrue(result["new_york_am_killzone"])
