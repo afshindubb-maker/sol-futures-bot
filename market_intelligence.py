@@ -9,6 +9,7 @@ import math
 import os
 import threading
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 
 _WRITE_LOCK = threading.RLock()
@@ -53,6 +54,46 @@ def _level_equal(first, second, tolerance_pct=0.10):
     return denominator > 0 and abs(first - second) / denominator * 100.0 <= tolerance_pct
 
 
+def _ict_session_context(timestamp_ms):
+    """Return DST-aware ICT kill-zone context from a CLOSED candle timestamp."""
+    empty = {
+        "status": "UNAVAILABLE",
+        "session": "UNKNOWN",
+        "london_killzone": False,
+        "new_york_am_killzone": False,
+        "new_york_time": None,
+        "london_time": None,
+    }
+    value = _number(timestamp_ms)
+    if value is None or value <= 0:
+        return empty
+    try:
+        instant = datetime.fromtimestamp(value / 1000.0, tz=timezone.utc)
+        new_york = instant.astimezone(ZoneInfo("America/New_York"))
+        london = instant.astimezone(ZoneInfo("Europe/London"))
+    except (OverflowError, OSError, ValueError):
+        return empty
+
+    # ICT killzones are expressed in local market time so daylight-saving
+    # changes are handled by IANA time-zone data, not fixed UTC offsets.
+    london_killzone = 2 <= new_york.hour < 5
+    new_york_am_killzone = 7 <= new_york.hour < 10
+    if london_killzone:
+        session = "LONDON_KILLZONE"
+    elif new_york_am_killzone:
+        session = "NEW_YORK_AM_KILLZONE"
+    else:
+        session = "OUTSIDE_PRIMARY_KILLZONES"
+    return {
+        "status": "OK",
+        "session": session,
+        "london_killzone": london_killzone,
+        "new_york_am_killzone": new_york_am_killzone,
+        "new_york_time": new_york.isoformat(timespec="minutes"),
+        "london_time": london.isoformat(timespec="minutes"),
+    }
+
+
 def analyze_price_action(candles, pivot_left=2, pivot_right=2):
     """Heuristic market structure; pivots are only used after right-side confirmation."""
     rows = _as_records(candles)
@@ -70,6 +111,14 @@ def analyze_price_action(candles, pivot_left=2, pivot_right=2):
         "inducement_hint": "NONE",
         "last_swing_high": None,
         "last_swing_low": None,
+        "dealing_range_high": None,
+        "dealing_range_low": None,
+        "equilibrium": None,
+        "premium_discount": "UNKNOWN",
+        "displacement": "NONE",
+        "fvg_low": None,
+        "fvg_high": None,
+        "order_block_retest": False,
         "close": rows[-1]["close"] if rows else None,
         "method_note": "الگوها heuristic هستند و تأیید قطعی ICT/SMC محسوب نمی‌شوند.",
     }
@@ -95,6 +144,24 @@ def analyze_price_action(candles, pivot_left=2, pivot_right=2):
     result["status"] = "OK"
     result["last_swing_high"] = highs[-1]["price"] if highs else None
     result["last_swing_low"] = lows[-1]["price"] if lows else None
+
+    # ICT dealing range: premium/discount is measured from the latest 50
+    # closed candles; the midpoint is descriptive, not an entry trigger alone.
+    dealing_range = rows[-50:]
+    range_high = max(item["high"] for item in dealing_range)
+    range_low = min(item["low"] for item in dealing_range)
+    equilibrium = (range_high + range_low) / 2.0
+    result["dealing_range_high"] = range_high
+    result["dealing_range_low"] = range_low
+    result["equilibrium"] = equilibrium
+    if current_close := rows[-1]["close"]:
+        tolerance = max(1e-12, abs(equilibrium) * 0.001)
+        if current_close < equilibrium - tolerance:
+            result["premium_discount"] = "DISCOUNT"
+        elif current_close > equilibrium + tolerance:
+            result["premium_discount"] = "PREMIUM"
+        else:
+            result["premium_discount"] = "EQUILIBRIUM"
 
     higher_highs = len(highs) >= 2 and highs[-1]["price"] > highs[-2]["price"]
     higher_lows = len(lows) >= 2 and lows[-1]["price"] > lows[-2]["price"]
@@ -147,9 +214,13 @@ def analyze_price_action(candles, pivot_left=2, pivot_right=2):
         two_back = rows[-3]
         if current["low"] > two_back["high"]:
             result["fvg"] = "BULLISH"
+            result["fvg_low"] = two_back["high"]
+            result["fvg_high"] = current["low"]
             result["fvg_size_pct"] = round((current["low"] - two_back["high"]) / current["close"] * 100.0, 5)
         elif current["high"] < two_back["low"]:
             result["fvg"] = "BEARISH"
+            result["fvg_low"] = current["high"]
+            result["fvg_high"] = two_back["low"]
             result["fvg_size_pct"] = round((two_back["low"] - current["high"]) / current["close"] * 100.0, 5)
 
     # A simple last-opposite-candle zone after a confirmed close beyond a swing.
@@ -163,6 +234,33 @@ def analyze_price_action(candles, pivot_left=2, pivot_right=2):
             if row["close"] > row["open"]:
                 result["order_block"] = {"type": "BEARISH_CANDIDATE", "low": row["low"], "high": row["high"]}
                 break
+
+    if result["order_block"]:
+        zone = result["order_block"]
+        zone_low = _number(zone.get("low"))
+        zone_high = _number(zone.get("high"))
+        close_price = _number(current.get("close"))
+        if (
+            zone_low is not None and zone_high is not None
+            and close_price is not None
+            and zone_low <= close_price <= zone_high
+        ):
+            result["order_block_retest"] = True
+
+    previous_bodies = [
+        abs(item["close"] - item["open"])
+        for item in rows[-21:-1]
+    ]
+    average_body = (
+        sum(previous_bodies) / len(previous_bodies)
+        if previous_bodies else 0.0
+    )
+    current_body = abs(current["close"] - current["open"])
+    if average_body > 0 and current_body >= 1.5 * average_body:
+        if current["close"] > current["open"]:
+            result["displacement"] = "BULLISH"
+        elif current["close"] < current["open"]:
+            result["displacement"] = "BEARISH"
 
     if result["sweep"] == "HIGH_SWEEP" and result["equal_highs"]:
         result["inducement_hint"] = "POSSIBLE_BUY_SIDE_LIQUIDITY_TRAP"
@@ -185,6 +283,7 @@ def analyze_volume_pressure(candles, lookback=20):
         "range_ratio": None,
         "relative_volume": "UNKNOWN",
         "wide_range_high_volume": False,
+        "candle_direction": "UNKNOWN",
         "near_recent_resistance": False,
         "near_recent_support": False,
         "no_demand_heuristic": False,
@@ -215,6 +314,11 @@ def analyze_volume_pressure(candles, lookback=20):
         "wide_range_high_volume": bool(
             volume_ratio is not None and range_ratio is not None
             and volume_ratio >= 1.5 and range_ratio >= 1.3
+        ),
+        "candle_direction": (
+            "BULLISH" if current["close"] > current["open"]
+            else "BEARISH" if current["close"] < current["open"]
+            else "NEUTRAL"
         ),
     })
 
@@ -490,6 +594,7 @@ def build_market_intelligence(frames, signal_direction="NO TRADE", order_book=No
 
     all_times = _as_records((frames or {}).get("5m"))
     candle_time = all_times[-1].get("time") if all_times else None
+    session_context = _ict_session_context(candle_time)
     return {
         "status": "OK" if any(value.get("status") == "OK" for value in price_action.values()) else "PARTIAL",
         "research_only": True,
@@ -498,6 +603,7 @@ def build_market_intelligence(frames, signal_direction="NO TRADE", order_book=No
         "price_action": price_action,
         "volume_pressure": volume_pressure,
         "order_flow": order_flow,
+        "ict_session": session_context,
         "existing_context": {
             key: context.get(key) for key in (
                 "vwap_position", "vwap_distance_pct", "oi_available",
@@ -522,6 +628,343 @@ def build_market_intelligence(frames, signal_direction="NO TRADE", order_book=No
             "status": "NOT_YET_CALIBRATED",
             "note": "اعتبار زمانی و قواعد ابطال پایدار پس از گردآوری و آزمون نمونه‌ها کالیبره می‌شوند.",
         },
+    }
+
+
+def _directional_group(score, threshold=0.01):
+    if score >= threshold:
+        return "SUPPORT"
+    if score <= -threshold:
+        return "OPPOSE"
+    return "NEUTRAL"
+
+
+def evaluate_signal_confluence(intelligence, direction, min_support_groups=3):
+    """Gate a base SOL entry with independent ICT/SMC, volume, flow and context groups.
+
+    The output is a confluence index, never a calibrated win probability.
+    Existing score/volume/VWAP/ADX/DMI/OI/CVD gates remain upstream and mandatory.
+    """
+    direction = str(direction or "").upper()
+    base = {
+        "status": "NOT_APPLICABLE",
+        "direction": direction,
+        "confluence_index": None,
+        "supporting_groups": [],
+        "opposing_groups": [],
+        "groups": {},
+        "reasons": [],
+        "min_support_groups": int(min_support_groups),
+        "note": "شاخص هم‌گرایی است و احتمال برد یا تضمین سود نیست.",
+    }
+    if direction not in {"LONG", "SHORT"}:
+        return base
+    if not isinstance(intelligence, dict):
+        result = dict(base)
+        result.update({
+            "status": "WAIT",
+            "reasons": ["لایهٔ هوشمندی بازار در دسترس نیست."],
+        })
+        return result
+
+    expected = "BULLISH" if direction == "LONG" else "BEARISH"
+    opposite = "BEARISH" if direction == "LONG" else "BULLISH"
+    weights = {
+        "STRUCTURE": 2.0,
+        "ICT_SMC": 3.0,
+        "VOLUME_NDS": 1.0,
+        "ORDER_FLOW": 2.0,
+        "BTC": 1.0,
+        "NEWS": 1.0,
+    }
+    groups = {}
+    raw_scores = {}
+
+    def add_group(name, score, threshold=0.01, available=True, evidence=None):
+        state = _directional_group(score, threshold) if available else "UNKNOWN"
+        groups[name] = {
+            "status": state,
+            "score": round(float(score), 3),
+            "weight": weights[name],
+            "evidence": list(evidence or []),
+        }
+        raw_scores[name] = state
+
+    # 1) Multi-timeframe structure: the 15m/1h structure is deliberately
+    # weighted more than the 5m microstructure to reduce counter-trend entries.
+    price_action = intelligence.get("price_action", {})
+    structure_score = 0.0
+    structure_evidence = []
+    structure_available = False
+    for timeframe, weight in (("15m", 1.0), ("1h", 1.5)):
+        features = price_action.get(timeframe, {}) if isinstance(price_action, dict) else {}
+        if features.get("status") != "OK":
+            continue
+        structure_available = True
+        bias = features.get("structure_bias")
+        if bias == expected:
+            structure_score += weight
+            structure_evidence.append(f"{timeframe}_STRUCTURE_ALIGNED")
+        elif bias == opposite:
+            structure_score -= weight
+            structure_evidence.append(f"{timeframe}_STRUCTURE_OPPOSES")
+    add_group("STRUCTURE", structure_score, threshold=0.25,
+              available=structure_available, evidence=structure_evidence)
+
+    # 2) ICT/SMC group: confirmed BOS/CHoCH, liquidity sweeps, FVG,
+    # order-block retests, inducement, displacement and premium/discount.
+    ict_score = 0.0
+    ict_evidence = []
+    ict_available = False
+    for timeframe, weight in (("5m", 1.0), ("15m", 1.25)):
+        features = price_action.get(timeframe, {}) if isinstance(price_action, dict) else {}
+        if features.get("status") != "OK":
+            continue
+        ict_available = True
+        for field, multiplier in (
+            ("bos", 1.0),
+            ("choch", 1.5),
+            ("sweep", 1.75),
+            ("fvg", 0.75),
+            ("displacement", 0.75),
+        ):
+            value = features.get(field)
+            if value == expected:
+                ict_score += weight * multiplier
+                ict_evidence.append(f"{timeframe}_{field.upper()}_ALIGNED")
+            elif value == opposite:
+                ict_score -= weight * multiplier
+                ict_evidence.append(f"{timeframe}_{field.upper()}_OPPOSES")
+
+        order_block = features.get("order_block")
+        if (
+            isinstance(order_block, dict)
+            and features.get("order_block_retest") is True
+        ):
+            ob_type = str(order_block.get("type", ""))
+            if ob_type.startswith(expected):
+                ict_score += weight
+                ict_evidence.append(f"{timeframe}_ORDER_BLOCK_RETEST")
+            elif ob_type.startswith(opposite):
+                ict_score -= weight
+                ict_evidence.append(f"{timeframe}_ORDER_BLOCK_RETEST_OPPOSES")
+
+        inducement = features.get("inducement_hint")
+        supportive_inducement = (
+            "POSSIBLE_SELL_SIDE_LIQUIDITY_TRAP"
+            if direction == "LONG"
+            else "POSSIBLE_BUY_SIDE_LIQUIDITY_TRAP"
+        )
+        opposing_inducement = (
+            "POSSIBLE_BUY_SIDE_LIQUIDITY_TRAP"
+            if direction == "LONG"
+            else "POSSIBLE_SELL_SIDE_LIQUIDITY_TRAP"
+        )
+        if inducement == supportive_inducement:
+            ict_score += weight
+            ict_evidence.append(f"{timeframe}_INDUCEMENT_ALIGNED")
+        elif inducement == opposing_inducement:
+            ict_score -= weight
+            ict_evidence.append(f"{timeframe}_INDUCEMENT_OPPOSES")
+
+        premium_discount = features.get("premium_discount")
+        desired_location = "DISCOUNT" if direction == "LONG" else "PREMIUM"
+        undesired_location = "PREMIUM" if direction == "LONG" else "DISCOUNT"
+        if premium_discount == desired_location:
+            ict_score += 0.5 * weight
+            ict_evidence.append(f"{timeframe}_{desired_location}")
+        elif premium_discount == undesired_location:
+            ict_score -= 0.5 * weight
+            ict_evidence.append(f"{timeframe}_{undesired_location}")
+
+    # Killzone is a timing enhancement only. It cannot turn a neutral setup
+    # into a directional ICT confirmation by itself.
+    session = intelligence.get("ict_session", {})
+    session_active = bool(
+        isinstance(session, dict)
+        and session.get("status") == "OK"
+        and (
+            session.get("london_killzone")
+            or session.get("new_york_am_killzone")
+        )
+    )
+    if session_active and ict_score > 0:
+        ict_score += 0.25
+        ict_evidence.append("ICT_KILLZONE_ACTIVE")
+    add_group("ICT_SMC", ict_score, threshold=1.5,
+              available=ict_available, evidence=ict_evidence)
+
+    # 3) Volume/NDS/VSA: directional no-demand/no-supply and wide-range,
+    # high-volume candle evidence; raw high volume alone is not directional.
+    volume_pressure = intelligence.get("volume_pressure", {})
+    volume_score = 0.0
+    volume_evidence = []
+    volume_available = False
+    for timeframe, weight in (("5m", 1.0), ("15m", 0.75)):
+        features = volume_pressure.get(timeframe, {}) if isinstance(volume_pressure, dict) else {}
+        if features.get("status") != "OK":
+            continue
+        volume_available = True
+        if direction == "LONG" and features.get("no_supply_heuristic") is True:
+            volume_score += weight
+            volume_evidence.append(f"{timeframe}_NO_SUPPLY")
+        elif direction == "SHORT" and features.get("no_demand_heuristic") is True:
+            volume_score += weight
+            volume_evidence.append(f"{timeframe}_NO_DEMAND")
+        elif direction == "LONG" and features.get("no_demand_heuristic") is True:
+            volume_score -= weight
+            volume_evidence.append(f"{timeframe}_NO_DEMAND_OPPOSES")
+        elif direction == "SHORT" and features.get("no_supply_heuristic") is True:
+            volume_score -= weight
+            volume_evidence.append(f"{timeframe}_NO_SUPPLY_OPPOSES")
+
+        if features.get("wide_range_high_volume") is True:
+            candle_direction = features.get("candle_direction")
+            if candle_direction == expected:
+                volume_score += 0.75 * weight
+                volume_evidence.append(f"{timeframe}_HIGH_VOLUME_DIRECTIONAL_CANDLE")
+            elif candle_direction == opposite:
+                volume_score -= 0.75 * weight
+                volume_evidence.append(f"{timeframe}_HIGH_VOLUME_OPPOSING_CANDLE")
+    add_group("VOLUME_NDS", volume_score, threshold=0.25,
+              available=volume_available, evidence=volume_evidence)
+
+    # 4) Order Flow is only supportive when both book imbalance and recent
+    # aggressor flow agree. One isolated book snapshot or too few trades is
+    # insufficient evidence; this avoids treating a single wall as a signal.
+    order_flow = intelligence.get("order_flow", {})
+    flow_evidence = []
+    flow_score = 0.0
+    flow_available = False
+    if isinstance(order_flow, dict) and order_flow.get("status") == "OK":
+        book_bias = order_flow.get("book_bias")
+        trade_bias = order_flow.get("trade_bias")
+        trade_count = _number(order_flow.get("recent_trade_count"), 0) or 0
+        expected_book = "BUY_PRESSURE" if direction == "LONG" else "SELL_PRESSURE"
+        opposite_book = "SELL_PRESSURE" if direction == "LONG" else "BUY_PRESSURE"
+        expected_trade = "BUY_AGGRESSOR" if direction == "LONG" else "SELL_AGGRESSOR"
+        opposite_trade = "SELL_AGGRESSOR" if direction == "LONG" else "BUY_AGGRESSOR"
+        flow_available = True
+        if book_bias == expected_book:
+            flow_score += 1.0
+            flow_evidence.append("ORDER_BOOK_ALIGNED")
+        elif book_bias == opposite_book:
+            flow_score -= 1.0
+            flow_evidence.append("ORDER_BOOK_OPPOSES")
+        if trade_count >= 5:
+            if trade_bias == expected_trade:
+                flow_score += 1.0
+                flow_evidence.append("AGGRESSOR_DELTA_ALIGNED")
+            elif trade_bias == opposite_trade:
+                flow_score -= 1.0
+                flow_evidence.append("AGGRESSOR_DELTA_OPPOSES")
+        else:
+            flow_evidence.append("RECENT_TRADE_SAMPLE_TOO_SMALL")
+    flow_state = _directional_group(flow_score, 1.75) if flow_available else "UNKNOWN"
+    groups["ORDER_FLOW"] = {
+        "status": flow_state,
+        "score": round(flow_score, 3),
+        "weight": weights["ORDER_FLOW"],
+        "evidence": flow_evidence,
+    }
+    raw_scores["ORDER_FLOW"] = flow_state
+
+    # 5) BTC contributes context, not a stand-alone direction signal.
+    existing = intelligence.get("existing_context", {})
+    btc = existing.get("btc_market_context", {}) if isinstance(existing, dict) else {}
+    btc_alignment = btc.get("sol_alignment") if isinstance(btc, dict) else None
+    btc_score = 0.0
+    btc_evidence = []
+    btc_available = False
+    if btc_alignment == "BTC_SUPPORTS_SOL":
+        btc_available = True
+        btc_score = 1.0
+        btc_evidence.append("BTC_SUPPORTS_SOL")
+    elif btc_alignment == "BTC_CONFLICTS_WITH_SOL":
+        btc_available = True
+        btc_score = -1.0
+        btc_evidence.append("BTC_CONFLICTS_WITH_SOL")
+    else:
+        btc_bias = btc.get("bias") if isinstance(btc, dict) else None
+        if btc_bias in {"BULLISH", "BEARISH"}:
+            btc_available = True
+            if (btc_bias == expected):
+                btc_score = 0.75
+                btc_evidence.append("BTC_BIAS_ALIGNS")
+            elif btc_bias == opposite:
+                btc_score = -0.75
+                btc_evidence.append("BTC_BIAS_OPPOSES")
+    add_group("BTC", btc_score, threshold=0.25,
+              available=btc_available, evidence=btc_evidence)
+
+    # 6) Only fresh verified directional news contributes to the confluence
+    # index. Unverified headlines do not receive a directional vote.
+    news_score = 0.0
+    news_evidence = []
+    news_available = False
+    if isinstance(existing, dict) and existing.get("news_fresh") is True:
+        news_bias = existing.get("news_verified_bias")
+        if news_bias in {"BULLISH", "BEARISH"}:
+            news_available = True
+            if news_bias == expected:
+                news_score = 1.0
+                news_evidence.append("VERIFIED_NEWS_ALIGNS")
+            else:
+                news_score = -1.0
+                news_evidence.append("VERIFIED_NEWS_OPPOSES")
+    add_group("NEWS", news_score, threshold=0.25,
+              available=news_available, evidence=news_evidence)
+
+    supporting = [
+        name for name, state in raw_scores.items() if state == "SUPPORT"
+    ]
+    opposing = [
+        name for name, state in raw_scores.items() if state == "OPPOSE"
+    ]
+    support_weight = sum(weights[name] for name in supporting)
+    opposition_weight = sum(weights[name] for name in opposing)
+    total_weight = support_weight + opposition_weight
+    index = (
+        round(100.0 * support_weight / total_weight, 1)
+        if total_weight > 0 else None
+    )
+
+    reasons = []
+    if raw_scores.get("ICT_SMC") != "SUPPORT":
+        reasons.append("تأیید ICT/SMC کافی نیست: BOS/CHoCH، Sweep، FVG، Order Block یا Premium/Discount هم‌جهت نشده‌اند.")
+    if raw_scores.get("ORDER_FLOW") != "SUPPORT":
+        reasons.append("دفتر سفارش و جریان معاملات اخیر هم‌زمان جهت معامله را تأیید نمی‌کنند.")
+    if len(supporting) < int(min_support_groups):
+        reasons.append(
+            f"تعداد گروه‌های مستقل تأییدکننده {len(supporting)} است؛ حداقل لازم {int(min_support_groups)} گروه است."
+        )
+    if len(opposing) > 1:
+        reasons.append("تعارض بین چند گروه مستقل بازار زیاد است.")
+    if index is None or index < 60.0:
+        reasons.append("شاخص هم‌گرایی جهت‌دار به حداقل ۶۰ از ۱۰۰ نرسیده است.")
+
+    passed = (
+        raw_scores.get("ICT_SMC") == "SUPPORT"
+        and raw_scores.get("ORDER_FLOW") == "SUPPORT"
+        and len(supporting) >= int(min_support_groups)
+        and len(opposing) <= 1
+        and index is not None
+        and index >= 60.0
+    )
+    return {
+        "status": "PASS" if passed else "WAIT",
+        "direction": direction,
+        "confluence_index": index,
+        "supporting_groups": supporting,
+        "opposing_groups": opposing,
+        "groups": groups,
+        "support_weight": round(support_weight, 3),
+        "opposition_weight": round(opposition_weight, 3),
+        "reasons": reasons,
+        "min_support_groups": int(min_support_groups),
+        "required_groups": ["ICT_SMC", "ORDER_FLOW"],
+        "session": session.get("session", "UNKNOWN") if isinstance(session, dict) else "UNKNOWN",
+        "note": "شاخص هم‌گرایی است، نه احتمال برد؛ برای ورود، تمام فیلترهای پایه نیز باید قبلاً عبور کرده باشند.",
     }
 
 
@@ -623,9 +1066,12 @@ def format_market_intelligence(intelligence):
         else "تمرکز دیوارها ناموجود"
     )
     lines = [
-        "🧠 هوشمندی بازار (پژوهشی؛ بدون اثر بر سیگنال)",
+        "🧠 هوشمندی بازار و شواهد هم‌گرایی",
         "ساختار 5m/15m/1h: "
         + "/".join(str(item.get("structure_bias", "نامشخص")) for item in (action, action_15m, action_1h)),
+        "Premium/Discount: " + str(action.get("premium_discount", "نامشخص")),
+        "Displacement: " + str(action.get("displacement", "NONE")),
+        "سشن ICT: " + str(intelligence.get("ict_session", {}).get("session", "نامشخص")),
         "BOS: " + str(action.get("bos", "NONE")) + " | CHoCH: " + str(action.get("choch", "NONE")),
         "Sweep: " + str(action.get("sweep", "NONE")) + " | FVG: " + str(action.get("fvg", "NONE")),
         "Inducement/LIT heuristic: " + str(action.get("inducement_hint", "NONE")),
@@ -640,6 +1086,6 @@ def format_market_intelligence(intelligence):
         "Delta معاملات اخیر: " + (f"{delta:+.1f}%" if isinstance(delta, (int, float)) else "ناموجود"),
         slippage_label,
         "سازگاری چندلایه با جهت فعلی: " + status_labels.get(consistency.get("status"), "نامشخص"),
-        "این برچسب‌ها تخمینی‌اند؛ احتمال برد/امیدریاضی هنوز به‌دلیل نبود نمونه مستقل کافی محاسبه نمی‌شود.",
+        "این ویژگی‌ها بخشی از لایه هم‌گرایی ورودند؛ شاخص هم‌گرایی احتمال برد یا تضمین سود نیست.",
     ]
     return "\n".join(lines) + "\n"
