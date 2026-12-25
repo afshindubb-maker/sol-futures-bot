@@ -2,6 +2,7 @@ import csv
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from market_intelligence import (
     analyze_price_action,
@@ -241,6 +242,127 @@ class NewsAndAssistantRoutingTests(unittest.TestCase):
         self.assertFalse(self.bot._is_bot_related_question("How do I cook rice?"))
         self.assertFalse(self.bot._is_bot_related_question("What is the capital of Japan?"))
         self.assertTrue(self.bot._is_bot_related_question("تحلیل SOL و CVD الان چیست؟"))
+
+
+    def test_year_end_crypto_roundup_is_not_a_fresh_high_severity_event(self):
+        article = {
+            "title": "Crypto’s 12 biggest stories of 2026: from bitcoin's bear market to the $6.3 billion Binance hack",
+            "summary": "This Christmas, we look back at the biggest stories that defined the crypto industry in 2026.",
+            "source_domain": "theblock.co",
+        }
+        result = self.bot._news_classify_article(article)
+        self.assertEqual(result["category"], "RECAP")
+        self.assertEqual(result["severity"], "LOW")
+        self.assertEqual(result["sentiment"], "NEUTRAL")
+
+    def test_news_digest_shows_at_most_three_credible_material_items(self):
+        items = [
+            {
+                "severity": "HIGH", "source_trust": "PUBLISHER",
+                "verification": "SINGLE_SOURCE", "relevance": "SOL_DIRECT",
+                "entity": "SOLANA", "category": "NETWORK",
+                "source_name": "The Block", "title": "Solana validator outage report",
+                "summary": "First sentence with the key event. Second sentence with the impact. Third sentence that should be omitted.",
+                "url": "https://theblock.co/story/solana-outage", "published_ts": 4,
+            },
+            {
+                "severity": "CRITICAL", "source_trust": "PRIMARY",
+                "verification": "PRIMARY_SOURCE", "relevance": "CRYPTO_SECURITY",
+                "entity": "COINBASE", "category": "SECURITY",
+                "source_name": "Coinbase", "title": "Official exchange security notice",
+                "summary": "The exchange published an official security notice.",
+                "url": "https://coinbase.com/blog/security-notice", "published_ts": 3,
+            },
+            {
+                "severity": "HIGH", "source_trust": "PUBLISHER",
+                "verification": "MULTIPLE_PUBLISHERS", "relevance": "CRYPTO_MARKET",
+                "entity": "BITCOIN", "category": "MARKET",
+                "source_name": "Reuters", "title": "Institutional bitcoin market update",
+                "summary": "A multi-publisher report describes a material market development.",
+                "url": "https://reuters.com/markets/bitcoin-update", "published_ts": 2,
+            },
+            {
+                "severity": "CRITICAL", "source_trust": "UNASSESSED",
+                "verification": "SINGLE_SOURCE", "relevance": "CRYPTO_MARKET",
+                "entity": "BITCOIN", "category": "SECURITY",
+                "source_name": "Unverified Aggregator", "title": "Unverified exchange breach claim",
+                "summary": "No reliable confirmation is available.",
+                "url": "https://example.net/unverified", "published_ts": 5,
+            },
+            {
+                "severity": "HIGH", "source_trust": "PUBLISHER",
+                "verification": "SINGLE_SOURCE", "relevance": "CRYPTO_MARKET",
+                "entity": "BINANCE", "category": "RECAP",
+                "source_name": "The Block", "title": "Old annual recap",
+                "summary": "A year-end look back.",
+                "url": "https://theblock.co/recap", "published_ts": 6,
+            },
+        ]
+        report = self.bot.format_news_context({
+            "fresh": True,
+            "bias": "MIXED",
+            "verified_bias": "NEUTRAL",
+            "recent_count": 25,
+            "healthy_sources": 6,
+            "items": items,
+            "block_entries": False,
+        }, max_items=8)
+
+        self.assertIn("The Block — Solana validator outage report", report)
+        self.assertIn("Coinbase — Official exchange security notice", report)
+        self.assertIn("Reuters — Institutional bitcoin market update", report)
+        self.assertNotIn("Unverified Aggregator", report)
+        self.assertNotIn("Old annual recap", report)
+        self.assertNotIn("Third sentence that should be omitted", report)
+        self.assertEqual(report.count("لینک:"), 3)
+
+    def test_general_ai_question_is_sent_without_sol_bot_context(self):
+        class FakeResponse:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"output_text": "Photosynthesis converts light energy into chemical energy."}
+
+        with patch.dict(self.bot.os.environ, {"OPENAI_API_KEY": "test-key"}):
+            with patch.object(self.bot.requests, "post", return_value=FakeResponse()) as mocked:
+                answer = self.bot._call_openai_assistant(
+                    -881001, "Explain photosynthesis in simple terms."
+                )
+
+        payload = mocked.call_args.kwargs["json"]
+        user_content = payload["input"][-1]["content"]
+        self.assertEqual(
+            answer,
+            "Photosynthesis converts light energy into chemical energy.",
+        )
+        self.assertIn("پرسش کاربر", user_content)
+        self.assertNotIn("زمینه فعلی ربات", user_content)
+        self.assertIn("دستیار هوشمند عمومی", payload["instructions"])
+
+    def test_sol_question_receives_bot_context_in_ai_request(self):
+        class FakeResponse:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"output_text": "SOL context received."}
+
+        with patch.dict(self.bot.os.environ, {"OPENAI_API_KEY": "test-key"}):
+            with patch.object(
+                self.bot,
+                "_build_ai_context",
+                return_value={"latest_analysis": {"direction": "SHORT"}},
+            ) as context_builder:
+                with patch.object(self.bot.requests, "post", return_value=FakeResponse()) as mocked:
+                    self.bot._call_openai_assistant(
+                        -881002, "Explain the latest SOL CVD and signal context."
+                    )
+
+        context_builder.assert_called_once()
+        user_content = mocked.call_args.kwargs["json"]["input"][-1]["content"]
+        self.assertIn("زمینه فعلی ربات", user_content)
+        self.assertIn('"direction": "SHORT"', user_content)
 
 
 if __name__ == "__main__":
