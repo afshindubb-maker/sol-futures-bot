@@ -2948,22 +2948,6 @@ def _news_is_displayable(item):
     return True
 
 
-def _news_compact_summary(item, limit=230):
-    """Keep the publisher's extractive summary to at most two short sentences."""
-    summary = _news_clean_text(item.get("summary", ""), 900)
-    if not summary:
-        return "خلاصهٔ ناشر در فید خبری موجود نیست."
-    sentences = [
-        part.strip()
-        for part in re.split(r"(?<=[.!?])\s+", summary)
-        if part.strip()
-    ]
-    compact = " ".join(sentences[:2]) if sentences else summary
-    if len(compact) > limit:
-        compact = compact[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
-    return compact
-
-
 def _news_compact_summary(item, limit=145):
     """Return one short, extractive sentence from the publisher's feed summary."""
     summary = _news_clean_text(item.get("summary", ""), 900)
