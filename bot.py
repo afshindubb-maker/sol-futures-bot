@@ -37,7 +37,7 @@ from telegram.ext import (
 )
 from telegram.error import InvalidToken
 
-from market_intelligence import append_market_intelligence_csv, build_market_intelligence, format_market_intelligence
+from market_intelligence import append_market_intelligence_csv, build_market_intelligence, evaluate_signal_confluence, format_market_intelligence
 from shadow_experiments import build_shadow_experiment_report, group_shadow_waves
 from telegram_report_utils import split_telegram_message
 from exit_research import classify_first_sl_tp1_touch
@@ -250,6 +250,9 @@ CSV_FIELDS = [
 # unchanged for backward compatibility.
 DIAGNOSTICS_FIELDS = [
     "time", "bot_build", "symbol", "price", "direction", "bias",
+    "technical_direction", "confluence_status", "confluence_index",
+    "confluence_support_groups_json", "confluence_opposing_groups_json",
+    "confluence_reasons_json", "signal_confluence_json",
     "long_score", "short_score", "score_breakdown",
     "rsi_5m", "ema20_5m", "ema50_5m",
     "ema20_15m", "ema50_15m", "ema20_1h", "ema50_1h",
@@ -364,6 +367,8 @@ VALID_ALERT_STATUSES = {
     "WAIT_DMI_LONG",
     "WAIT_DMI_SHORT",
     "WAIT_NEWS",
+    "WAIT_CONFLUENCE_LONG",
+    "WAIT_CONFLUENCE_SHORT",
     "LONG",
     "SHORT",
     "NO TRADE",
@@ -592,6 +597,26 @@ def save_diagnostics(data):
         "price": data.get("price"),
         "direction": data.get("direction"),
         "bias": data.get("bias"),
+        "technical_direction": data.get("technical_direction", data.get("direction")),
+        "confluence_status": (data.get("signal_confluence") or {}).get("status"),
+        "confluence_index": (data.get("signal_confluence") or {}).get("confluence_index"),
+        "confluence_support_groups_json": json.dumps(
+            (data.get("signal_confluence") or {}).get("supporting_groups", []),
+            ensure_ascii=False,
+        ),
+        "confluence_opposing_groups_json": json.dumps(
+            (data.get("signal_confluence") or {}).get("opposing_groups", []),
+            ensure_ascii=False,
+        ),
+        "confluence_reasons_json": json.dumps(
+            (data.get("signal_confluence") or {}).get("reasons", []),
+            ensure_ascii=False,
+        ),
+        "signal_confluence_json": json.dumps(
+            data.get("signal_confluence", {}),
+            ensure_ascii=False,
+            allow_nan=False,
+        ),
         "long_score": data.get("long"),
         "short_score": data.get("short"),
         "score_breakdown": json.dumps(
@@ -3382,19 +3407,43 @@ def analyze_market():
             },
         )
         result["market_intelligence"] = market_intelligence
-        inserted = append_market_intelligence_csv(
-            MARKET_INTELLIGENCE_FILE, market_intelligence, TOOBIT_SYMBOL,
-            result.get("direction", "NO TRADE"),
-        )
-        logger.info(
-            "market_intelligence_recorded inserted=%s book=%s consistency=%s",
-            inserted,
-            market_intelligence.get("order_flow", {}).get("status"),
-            market_intelligence.get("signal_consistency", {}).get("status"),
-        )
     except Exception:
         logger.exception("market_intelligence_failed")
         result["market_intelligence"] = None
+
+    # Shadow remains a baseline of the existing entry gates. The final live
+    # alert decision now adds this independent multi-layer confluence gate.
+    result["base_direction"] = technical_direction
+    result["signal_confluence"] = evaluate_signal_confluence(
+        result.get("market_intelligence"),
+        technical_direction,
+        min_support_groups=3,
+    )
+    result["confluence_block_entry"] = bool(
+        technical_direction in ("LONG", "SHORT")
+        and result["signal_confluence"].get("status") != "PASS"
+    )
+    if result["market_intelligence"] is not None:
+        result["market_intelligence"]["decision_confluence"] = result["signal_confluence"]
+
+    if result["confluence_block_entry"]:
+        result["direction"] = "WAIT_CONFLUENCE"
+
+    inserted = append_market_intelligence_csv(
+        MARKET_INTELLIGENCE_FILE,
+        result.get("market_intelligence") or {},
+        TOOBIT_SYMBOL,
+        technical_direction,
+    )
+    logger.info(
+        "market_intelligence_recorded inserted=%s book=%s consistency=%s "
+        "confluence_status=%s confluence_index=%s",
+        inserted,
+        (result.get("market_intelligence") or {}).get("order_flow", {}).get("status"),
+        (result.get("market_intelligence") or {}).get("signal_consistency", {}).get("status"),
+        result["signal_confluence"].get("status"),
+        result["signal_confluence"].get("confluence_index"),
+    )
 
     # Apply the news safety layer only after Shadow has recorded the original
     # technical state, so historical Shadow methodology remains unchanged.
@@ -3503,7 +3552,8 @@ def _build_ai_context():
             "long_confirmation", "short_confirmation", "news_bias",
             "news_alignment", "news_alignment_label", "news_verified_bias",
             "news_highest_severity", "news_block_entry", "news_block_reason",
-            "btc_context", "leverage_plan",
+            "btc_context", "leverage_plan", "base_direction",
+            "signal_confluence", "confluence_block_entry",
         )
         safe_analysis = {key: analysis.get(key) for key in safe_keys if key in analysis}
     compact_news = [
@@ -4058,6 +4108,18 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "⏳ جهت DMI باید در هر دو تایم‌فریم 5m و 15m با جهت معامله همسو باشد.\n"
                 "فعلاً سیگنال ورود صادر نمی‌شود."
             )
+        elif data["direction"] == "WAIT_CONFLUENCE":
+            confluence = data.get("signal_confluence") or {}
+            index = confluence.get("confluence_index")
+            index_text = f"{index:.1f}/100" if isinstance(index, (int, float)) else "ناموجود"
+            message += (
+                f"👀 تمایل تکنیکال: {data.get('technical_direction', data['bias'])}\n"
+                f"🧩 شاخص هم‌گرایی ICT/SMC و Order Flow: {index_text}\n"
+                "⛔ شرط چندلایهٔ ورود هنوز کامل نشده است.\n"
+                + ("\n".join("• " + str(item) for item in confluence.get("reasons", [])) + "\n"
+                   if confluence.get("reasons") else "")
+                + "فعلاً سیگنال ورود صادر نمی‌شود؛ فیلترهای پایه نیز حفظ شده‌اند."
+            )
         elif data["direction"] == "WAIT_CONFIRMATION":
             message += (
                 f"👀 تمایل بازار: {data['bias']}\n"
@@ -4237,6 +4299,8 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                 status = "WAIT_ADX_" + data["bias"]
             elif data["direction"] == "WAIT_DMI":
                 status = "WAIT_DMI_" + data["bias"]
+            elif data["direction"] == "WAIT_CONFLUENCE":
+                status = "WAIT_CONFLUENCE_" + data["bias"]
             elif data["direction"] in ("LONG", "SHORT"):
                 status = data["direction"]
             else:
@@ -4312,6 +4376,20 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                         "⏳ جهت DMI در هر دو تایم‌فریم 5m و 15m باید همسو باشد.\n"
                         "فعلاً ورود نکن."
                     )
+                elif status in ("WAIT_CONFLUENCE_LONG", "WAIT_CONFLUENCE_SHORT"):
+                    side = "لانگ" if status.endswith("LONG") else "شورت"
+                    confluence = data.get("signal_confluence") or {}
+                    index = confluence.get("confluence_index")
+                    index_text = f"{index:.1f}/100" if isinstance(index, (int, float)) else "ناموجود"
+                    reasons = confluence.get("reasons", [])
+                    message = (
+                        "🧩 فیلتر هم‌گرایی چندلایه SOL\n"
+                        f"جهت پایه: {side}\n"
+                        f"شاخص هم‌گرایی: {index_text}\n"
+                        "تأیید ICT/SMC، نقدینگی، ساختار، حجم و Order Flow هنوز کافی نیست.\n"
+                        + ("\n".join("• " + str(item) for item in reasons) + "\n" if reasons else "")
+                        + "فعلاً ورود صادر نمی‌شود."
+                    )
                 else:
                     message = (
                         f"🚨 سیگنال آزمایشی {status}\n"
@@ -4342,14 +4420,17 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     message = message + "\n\n" + compact_news
                     message += "\n\n" + format_bitcoin_context(data.get("btc_context"))
                     intelligence = data.get("market_intelligence") or {}
-                    consistency = intelligence.get("signal_consistency", {}).get("status")
                     flow = intelligence.get("order_flow", {})
-                    if consistency:
+                    confluence = data.get("signal_confluence") or {}
+                    if confluence:
+                        index = confluence.get("confluence_index")
+                        index_text = f"{index:.1f}/100" if isinstance(index, (int, float)) else "ناموجود"
                         message += (
-                            "\n🧠 پژوهش بازار: " + str(consistency)
-                            + " | دفتر سفارش: " + str(flow.get("book_bias", "ناموجود"))
-                            + " | Delta: " + str(flow.get("trade_bias", "ناموجود"))
-                            + "\n(این اطلاعات در وضعیت سیگنال دخالت ندارد.)"
+                            "\n🧩 هم‌گرایی چندلایه: " + str(confluence.get("status", "UNKNOWN"))
+                            + " | شاخص: " + index_text
+                            + " | گروه‌های تأیید: " + ", ".join(confluence.get("supporting_groups", []))
+                            + "\nOrder Book: " + str(flow.get("book_bias", "ناموجود"))
+                            + " | Trade Delta: " + str(flow.get("trade_bias", "ناموجود"))
                         )
                     leverage_plan = data.get("leverage_plan") or {}
                     if leverage_plan.get("status") == "CALCULATED":
