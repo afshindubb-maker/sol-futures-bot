@@ -293,7 +293,9 @@ class NewsAndAssistantRoutingTests(unittest.TestCase):
                 "verification": "SINGLE_SOURCE", "relevance": "SOL_DIRECT",
                 "entity": "SOLANA", "category": "NETWORK",
                 "source_name": "The Block", "title": "Solana validator outage report",
+                "title_fa": "گزارش اختلال در اعتبارسنج‌های سولانا",
                 "summary": "First sentence with the key event. Second sentence with the impact. Third sentence that should be omitted.",
+                "summary_fa": "اختلال مهمی در اعتبارسنج‌های شبکهٔ سولانا گزارش شده است.",
                 "url": "https://theblock.co/story/solana-outage", "published_ts": 4,
             },
             {
@@ -301,7 +303,9 @@ class NewsAndAssistantRoutingTests(unittest.TestCase):
                 "verification": "PRIMARY_SOURCE", "relevance": "CRYPTO_SECURITY",
                 "entity": "COINBASE", "category": "SECURITY",
                 "source_name": "Coinbase", "title": "Official exchange security notice",
+                "title_fa": "اطلاعیهٔ امنیتی رسمی صرافی",
                 "summary": "The exchange published an official security notice.",
+                "summary_fa": "این صرافی یک اطلاعیهٔ امنیتی رسمی منتشر کرده است.",
                 "url": "https://coinbase.com/blog/security-notice", "published_ts": 3,
             },
             {
@@ -309,7 +313,9 @@ class NewsAndAssistantRoutingTests(unittest.TestCase):
                 "verification": "MULTIPLE_PUBLISHERS", "relevance": "CRYPTO_MARKET",
                 "entity": "BITCOIN", "category": "MARKET",
                 "source_name": "Reuters", "title": "Institutional bitcoin market update",
+                "title_fa": "آخرین تحولات بازار بیت‌کوین و سرمایه‌گذاران نهادی",
                 "summary": "A multi-publisher report describes a material market development.",
+                "summary_fa": "گزارش‌های چندمنبعی از تحول مهمی در بازار حکایت دارند.",
                 "url": "https://reuters.com/markets/bitcoin-update", "published_ts": 2,
             },
             {
@@ -339,15 +345,19 @@ class NewsAndAssistantRoutingTests(unittest.TestCase):
             "block_entries": False,
         }, max_items=8)
 
-        self.assertIn("Solana validator outage report", report)
-        self.assertIn("Official exchange security notice", report)
-        self.assertIn("Institutional bitcoin market update", report)
+        self.assertIn("گزارش اختلال در اعتبارسنج‌های سولانا", report)
+        self.assertNotIn("Solana validator outage report", report)
+        self.assertIn("اطلاعیهٔ امنیتی رسمی صرافی", report)
+        self.assertNotIn("Official exchange security notice", report)
+        self.assertIn("آخرین تحولات بازار بیت‌کوین و سرمایه‌گذاران نهادی", report)
+        self.assertNotIn("Institutional bitcoin market update", report)
         self.assertNotIn("The Block", report)
         self.assertNotIn("Coinbase", report)
         self.assertNotIn("Reuters", report)
         self.assertNotIn("Unverified Aggregator", report)
         self.assertNotIn("Old annual recap", report)
         self.assertNotIn("Third sentence that should be omitted", report)
+        self.assertIn("اختلال مهمی در اعتبارسنج‌های شبکهٔ سولانا گزارش شده است.", report)
         self.assertNotIn("لینک:", report)
         self.assertNotIn("https://", report)
         self.assertNotIn("تأیید", report)
