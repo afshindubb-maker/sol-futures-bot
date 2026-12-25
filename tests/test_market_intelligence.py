@@ -363,6 +363,57 @@ class NewsAndAssistantRoutingTests(unittest.TestCase):
         self.assertNotIn("تأیید", report)
         self.assertEqual(report.count("• "), 3)
 
+    def test_news_display_translation_returns_persian_fields(self):
+        class FakeResponse:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {
+                    "output_text": (
+                        '{"items":[{"id":"news-translation-test",'
+                        '"title_fa":"سولانا یک ارتقای تازه را اعلام کرد",'
+                        '"summary_fa":"شبکهٔ سولانا از تکمیل یک ارتقای مهم خبر داد."}]}'
+                    )
+                }
+
+        items = [{
+            "id": "news-translation-test",
+            "title": "Solana announces a new upgrade",
+            "summary": "The Solana network announced completion of a major upgrade.",
+        }]
+        with patch.dict(self.bot.os.environ, {"OPENAI_API_KEY": "test-key"}):
+            with patch.object(self.bot.requests, "post", return_value=FakeResponse()) as mocked:
+                self.bot._news_translate_for_display(items)
+
+        self.assertEqual(items[0]["title_fa"], "سولانا یک ارتقای تازه را اعلام کرد")
+        self.assertEqual(items[0]["summary_fa"], "شبکهٔ سولانا از تکمیل یک ارتقای مهم خبر داد.")
+        self.assertLessEqual(mocked.call_args.kwargs["timeout"], 12)
+
+    def test_news_digest_never_falls_back_to_english_when_translation_is_unavailable(self):
+        item = {
+            "id": "news-no-translation-test",
+            "severity": "HIGH",
+            "source_trust": "PUBLISHER",
+            "verification": "MULTIPLE_PUBLISHERS",
+            "relevance": "SOL_DIRECT",
+            "entity": "SOLANA",
+            "category": "NETWORK",
+            "title": "Solana validator outage report",
+            "summary": "Several validators reported an outage.",
+            "url": "https://example.com/story",
+            "published_ts": 10,
+        }
+        with patch.dict(self.bot.os.environ, {"OPENAI_API_KEY": ""}):
+            report = self.bot.format_news_context({
+                "fresh": True,
+                "items": [item],
+            })
+
+        self.assertIn("ترجمهٔ فارسی خبرهای منتخب فعلاً در دسترس نیست.", report)
+        self.assertNotIn("Solana", report)
+        self.assertNotIn("https://", report)
+
     def test_general_ai_question_is_sent_without_sol_bot_context(self):
         class FakeResponse:
             status_code = 200
