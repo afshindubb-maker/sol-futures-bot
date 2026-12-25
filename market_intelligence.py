@@ -724,7 +724,6 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=3):
         for field, multiplier in (
             ("bos", 1.0),
             ("choch", 1.5),
-            ("sweep", 1.75),
             ("fvg", 0.75),
             ("displacement", 0.75),
         ):
@@ -735,6 +734,18 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=3):
             elif value == opposite:
                 ict_score -= weight * multiplier
                 ict_evidence.append(f"{timeframe}_{field.upper()}_OPPOSES")
+
+        # A low-side sweep that closes back above the swept low supports
+        # longs; a high-side sweep that closes back below supports shorts.
+        sweep = features.get("sweep")
+        supportive_sweep = "LOW_SWEEP" if direction == "LONG" else "HIGH_SWEEP"
+        opposing_sweep = "HIGH_SWEEP" if direction == "LONG" else "LOW_SWEEP"
+        if sweep == supportive_sweep:
+            ict_score += weight * 1.75
+            ict_evidence.append(f"{timeframe}_LIQUIDITY_SWEEP_ALIGNED")
+        elif sweep == opposing_sweep:
+            ict_score -= weight * 1.75
+            ict_evidence.append(f"{timeframe}_LIQUIDITY_SWEEP_OPPOSES")
 
         order_block = features.get("order_block")
         if (
@@ -1014,6 +1025,32 @@ def append_market_intelligence_csv(path, intelligence, symbol, bot_direction):
         return True
 
 
+def format_signal_confluence(confluence):
+    """Render the final entry confluence gate for Telegram."""
+    if not isinstance(confluence, dict):
+        return "🧩 هم‌گرایی چندلایه: داده در دسترس نیست.\n"
+    direction = confluence.get("direction", "UNKNOWN")
+    status = confluence.get("status", "UNKNOWN")
+    index = confluence.get("confluence_index")
+    index_text = f"{index:.1f}/100" if isinstance(index, (int, float)) else "ناموجود"
+    supporting = confluence.get("supporting_groups", [])
+    opposing = confluence.get("opposing_groups", [])
+    lines = [
+        "🧩 دروازهٔ نهایی هم‌گرایی سیگنال",
+        f"جهت پایه: {direction} | وضعیت: {status} | شاخص هم‌گرایی: {index_text}",
+        "گروه‌های تأییدکننده: " + (", ".join(supporting) if supporting else "ندارد"),
+        "گروه‌های متعارض: " + (", ".join(opposing) if opposing else "ندارد"),
+    ]
+    for name, group in (confluence.get("groups") or {}).items():
+        if isinstance(group, dict):
+            evidence = ", ".join(group.get("evidence", [])) or "شواهد جهت‌دار کافی نیست"
+            lines.append(f"• {name}: {group.get('status', 'UNKNOWN')} ({evidence})")
+    for reason in confluence.get("reasons", []):
+        lines.append("⛔ " + str(reason))
+    lines.append("این شاخص احتمال برد نیست؛ فیلترهای پایه نیز همچنان الزامی‌اند.")
+    return "\n".join(lines) + "\n"
+
+
 def format_market_intelligence(intelligence):
     """Persian compact report for the Telegram analysis screen."""
     if not isinstance(intelligence, dict):
@@ -1075,6 +1112,8 @@ def format_market_intelligence(intelligence):
         "BOS: " + str(action.get("bos", "NONE")) + " | CHoCH: " + str(action.get("choch", "NONE")),
         "Sweep: " + str(action.get("sweep", "NONE")) + " | FVG: " + str(action.get("fvg", "NONE")),
         "Inducement/LIT heuristic: " + str(action.get("inducement_hint", "NONE")),
+        "FVG: " + str(action.get("fvg", "NONE"))
+        + " | Order Block retest: " + ("بله" if action.get("order_block_retest") else "خیر"),
         "نسبت حجم 5m: " + (f"{volume['volume_ratio']:.2f}x" if isinstance(volume.get("volume_ratio"), (int, float)) else "ناموجود")
         + " | NDS/VSA: " + nds_label,
         "Order Book: " + (
