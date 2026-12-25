@@ -255,6 +255,37 @@ class NewsAndAssistantRoutingTests(unittest.TestCase):
         self.assertEqual(result["severity"], "LOW")
         self.assertEqual(result["sentiment"], "NEUTRAL")
 
+
+    def test_different_headlines_for_same_exchange_security_event_are_collapsed(self):
+        first = {
+            "entity": "COINBASE",
+            "category": "SECURITY",
+            "severity": "HIGH",
+            "security_terms": ["exploit"],
+            "title": "Coinbase confirms exploit after security incident",
+            "summary": "The exchange confirmed an exploit.",
+            "source_domain": "finance.yahoo.com",
+            "source_name": "Yahoo Finance",
+            "published_ts": 1_798_200_000,
+            "url": "https://finance.yahoo.com/story-one",
+        }
+        second = {
+            "entity": "COINBASE",
+            "category": "SECURITY",
+            "severity": "HIGH",
+            "security_terms": ["hacked"],
+            "title": "Coinbase hacked on Christmas Day, report says",
+            "summary": "A report describes the same exchange security incident.",
+            "source_domain": "finance.yahoo.com",
+            "source_name": "Yahoo Finance",
+            "published_ts": 1_798_207_200,
+            "url": "https://finance.yahoo.com/story-two",
+        }
+        result = self.bot._news_deduplicate([first, second])
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["publisher_count"], 1)
+        self.assertEqual(result[0]["verification"], "SINGLE_SOURCE")
+
     def test_news_digest_shows_at_most_three_credible_material_items(self):
         items = [
             {
