@@ -2864,6 +2864,14 @@ def get_news_context():
     }
 
 
+def _news_safe_timestamp(value):
+    try:
+        timestamp = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return timestamp if math.isfinite(timestamp) else 0.0
+
+
 def _news_display_rank(item):
     """Sort display candidates by impact, source confidence, SOL relevance, then age."""
     severity_order = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 0}
@@ -2881,7 +2889,7 @@ def _news_display_rank(item):
         severity_order.get(item.get("severity"), 0),
         verification_order.get(item.get("verification"), 0),
         relevance_order.get(item.get("relevance"), 0),
-        int(item.get("published_ts", 0) or 0),
+        _news_safe_timestamp(item.get("published_ts", 0)),
     )
 
 
@@ -3023,11 +3031,11 @@ async def send_news_alerts(context: ContextTypes.DEFAULT_TYPE):
             item.get("published_ts", 0), timezone.utc
         ).strftime("%Y-%m-%d %H:%M UTC")
         message = (
-            f"🚨 خبر مهم بازار | {item.get('severity')}\\n"
-            f"{source} · {verification} · {published}\\n"
-            f"{title}\\n"
-            f"چکیده: {summary}\\n"
-            f"لینک: {item.get('url', '')}\\n"
+            f"🚨 خبر مهم بازار | {item.get('severity')}\n"
+            f"{source} · {verification} · {published}\n"
+            f"{title}\n"
+            f"چکیده: {summary}\n"
+            f"لینک: {item.get('url', '')}\n"
             "⚠️ خبر به‌تنهایی دستور معامله نیست."
         )
         delivered = False
