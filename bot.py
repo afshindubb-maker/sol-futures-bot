@@ -37,7 +37,7 @@ from telegram.ext import (
 )
 from telegram.error import InvalidToken
 
-from market_intelligence import append_market_intelligence_csv, build_market_intelligence, evaluate_signal_confluence, format_market_intelligence
+from market_intelligence import append_market_intelligence_csv, build_market_intelligence, evaluate_signal_confluence, format_market_intelligence, format_signal_confluence
 from shadow_experiments import build_shadow_experiment_report, group_shadow_waves
 from telegram_report_utils import split_telegram_message
 from exit_research import classify_first_sl_tp1_touch
@@ -4074,6 +4074,7 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "━━━━━━━━━━━━━━\n"
         )
         message += format_market_intelligence(data.get("market_intelligence"))
+        message += format_signal_confluence(data.get("signal_confluence"))
         message += "━━━━━━━━━━━━━━\n"
 
         if data["direction"] == "WAIT_NEWS":
@@ -4254,6 +4255,8 @@ async def history(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 status = f"داده OI/CVD ناقص ({bias})"
             elif direction == "WAIT_NEWS":
                 status = "توقف ورود به‌دلیل فیلتر اخبار"
+            elif direction == "WAIT_CONFLUENCE":
+                status = "انتظار هم‌گرایی ICT/SMC و Order Flow"
             else:
                 status = "عدم ورود"
 
@@ -4426,10 +4429,8 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                         index = confluence.get("confluence_index")
                         index_text = f"{index:.1f}/100" if isinstance(index, (int, float)) else "ناموجود"
                         message += (
-                            "\n🧩 هم‌گرایی چندلایه: " + str(confluence.get("status", "UNKNOWN"))
-                            + " | شاخص: " + index_text
-                            + " | گروه‌های تأیید: " + ", ".join(confluence.get("supporting_groups", []))
-                            + "\nOrder Book: " + str(flow.get("book_bias", "ناموجود"))
+                            "\n" + format_signal_confluence(confluence)
+                            + "Order Book: " + str(flow.get("book_bias", "ناموجود"))
                             + " | Trade Delta: " + str(flow.get("trade_bias", "ناموجود"))
                         )
                     leverage_plan = data.get("leverage_plan") or {}
@@ -4501,6 +4502,10 @@ def _diagnostic_timestamp(value):
 
 def _diagnostic_primary_blocker(row):
     """Return the first entry gate that blocks the scored trade direction."""
+    if str(row.get("direction") or "") == "WAIT_CONFLUENCE":
+        return "هم‌گرایی ICT/SMC و Order Flow کافی نیست"
+    if str(row.get("direction") or "") == "WAIT_NEWS":
+        return "فیلتر اخبار اجازه ورود نمی‌دهد"
     long_score = _diagnostic_number(row.get("long_score")) or 0
     short_score = _diagnostic_number(row.get("short_score")) or 0
 
