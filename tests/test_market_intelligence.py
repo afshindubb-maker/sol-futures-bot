@@ -339,13 +339,19 @@ class NewsAndAssistantRoutingTests(unittest.TestCase):
             "block_entries": False,
         }, max_items=8)
 
-        self.assertIn("The Block — Solana validator outage report", report)
-        self.assertIn("Coinbase — Official exchange security notice", report)
-        self.assertIn("Reuters — Institutional bitcoin market update", report)
+        self.assertIn("Solana validator outage report", report)
+        self.assertIn("Official exchange security notice", report)
+        self.assertIn("Institutional bitcoin market update", report)
+        self.assertNotIn("The Block", report)
+        self.assertNotIn("Coinbase", report)
+        self.assertNotIn("Reuters", report)
         self.assertNotIn("Unverified Aggregator", report)
         self.assertNotIn("Old annual recap", report)
         self.assertNotIn("Third sentence that should be omitted", report)
-        self.assertEqual(report.count("لینک:"), 3)
+        self.assertNotIn("لینک:", report)
+        self.assertNotIn("https://", report)
+        self.assertNotIn("تأیید", report)
+        self.assertEqual(report.count("• "), 3)
 
     def test_general_ai_question_is_sent_without_sol_bot_context(self):
         class FakeResponse:
@@ -394,6 +400,56 @@ class NewsAndAssistantRoutingTests(unittest.TestCase):
         user_content = mocked.call_args.kwargs["json"]["input"][-1]["content"]
         self.assertIn("زمینه فعلی ربات", user_content)
         self.assertIn('"direction": "SHORT"', user_content)
+
+
+    def test_general_ai_request_uses_low_reasoning_and_short_output(self):
+        class FakeResponse:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"output_text": "A concise answer."}
+
+        with patch.dict(self.bot.os.environ, {"OPENAI_API_KEY": "test-key"}):
+            with patch.object(self.bot.requests, "post", return_value=FakeResponse()) as mocked:
+                self.bot._call_openai_assistant(
+                    -881003, "Explain what a variable is in Python."
+                )
+
+        payload = mocked.call_args.kwargs["json"]
+        self.assertEqual(payload["reasoning"], {"effort": "low"})
+        self.assertEqual(payload["max_output_tokens"], 550)
+        self.assertNotIn("tools", payload)
+        self.assertLessEqual(mocked.call_args.kwargs["timeout"], 30)
+
+    def test_web_search_is_enabled_only_when_user_requests_sources_or_current_info(self):
+        self.assertFalse(self.bot._user_requests_web_search("Explain photosynthesis."))
+        self.assertFalse(self.bot._user_requests_web_search("What is a Python variable?"))
+        self.assertTrue(self.bot._user_requests_web_search("Find the latest official OpenAI API documentation and link."))
+        self.assertTrue(self.bot._user_requests_web_search("لینک منبع رسمی خبر امروز را بده."))
+
+    def test_requested_web_search_uses_low_context_and_returns_plain_text_links(self):
+        class FakeResponse:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {
+                    "output_text": "Official documentation: [OpenAI API docs](https://platform.openai.com/docs)."
+                }
+
+        with patch.dict(self.bot.os.environ, {"OPENAI_API_KEY": "test-key"}):
+            with patch.object(self.bot.requests, "post", return_value=FakeResponse()) as mocked:
+                answer = self.bot._call_openai_assistant(
+                    -881004, "Find the latest official API docs and give me the link."
+                )
+
+        payload = mocked.call_args.kwargs["json"]
+        self.assertEqual(
+            payload["tools"],
+            [{"type": "web_search", "search_context_size": "low"}],
+        )
+        self.assertIn("Official documentation: OpenAI API docs — https://platform.openai.com/docs", answer)
 
 
 if __name__ == "__main__":
