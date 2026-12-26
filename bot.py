@@ -133,6 +133,14 @@ try:
     )
 except (TypeError, ValueError):
     OPENAI_TIMEOUT_SECONDS = 25
+try:
+    # Reasoning responses from FreeAI can take longer. Keep this independent
+    # from OpenAI's existing timeout and use it only in the AI chat panel.
+    FREEAI_ASSISTANT_TIMEOUT_SECONDS = min(
+        90, max(30, int(os.getenv("FREEAI_ASSISTANT_TIMEOUT_SECONDS", "60")))
+    )
+except (TypeError, ValueError):
+    FREEAI_ASSISTANT_TIMEOUT_SECONDS = 60
 AI_MAX_HISTORY_MESSAGES = 6
 AI_MAX_INPUT_CHARS = 2500
 try:
@@ -3793,24 +3801,38 @@ def _call_openai_assistant(chat_id, user_text):
     if config["provider"] == "freeai" and config["model"].startswith("auto/reasoning"):
         output_budget = FREEAI_REASONING_MAX_OUTPUT_TOKENS
 
+    request_timeout = (
+        FREEAI_ASSISTANT_TIMEOUT_SECONDS
+        if config["provider"] == "freeai"
+        else OPENAI_TIMEOUT_SECONDS
+    )
     request_started = time.monotonic()
     logger.info(
-        "ai_request_started chat_id=%s provider=%s web_search=%s model=%s output_budget=%d",
+        "ai_request_started chat_id=%s provider=%s web_search=%s model=%s output_budget=%d timeout_s=%d",
         chat_id,
         config["provider"],
         wants_web_search,
         config["model"],
         output_budget,
+        request_timeout,
     )
     try:
         answer = complete_ai_text(
             instructions,
             input_messages,
             max_output_tokens=output_budget,
-            timeout=OPENAI_TIMEOUT_SECONDS,
+            timeout=request_timeout,
             reasoning_effort=AI_REASONING_EFFORT,
             use_web_search=wants_web_search,
         )
+    except requests.Timeout:
+        logger.warning(
+            "ai_request_timeout_elapsed chat_id=%s elapsed_ms=%d timeout_s=%d",
+            chat_id,
+            int((time.monotonic() - request_started) * 1000),
+            request_timeout,
+        )
+        raise
     except requests.RequestException:
         logger.warning(
             "ai_request_transport_failed chat_id=%s elapsed_ms=%d error_type=%s",
