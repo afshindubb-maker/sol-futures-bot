@@ -56,6 +56,12 @@ class NewsDigestTests(unittest.TestCase):
         )
         self.assertEqual(selected, [self.article])
 
+    def test_invalid_publication_timestamp_does_not_break_sorting(self):
+        malformed = dict(self.article, title="Malformed timestamp", published_ts="not-a-date")
+        items = select_news_items(dict(self.context, items=[malformed, self.article]))
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["title"], self.article["title"])
+
     def test_ai_payload_discloses_rss_only_evidence(self):
         payload = build_news_ai_payload(self.context, [self.article])
 
