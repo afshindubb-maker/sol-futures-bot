@@ -129,18 +129,20 @@ OPENAI_API_URL = "https://api.openai.com/v1/responses"
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6.2-astra")
 try:
     OPENAI_TIMEOUT_SECONDS = min(
-        30, max(10, int(os.getenv("OPENAI_TIMEOUT_SECONDS", "25")))
+        45, max(15, int(os.getenv("OPENAI_TIMEOUT_SECONDS", "35")))
     )
 except (TypeError, ValueError):
-    OPENAI_TIMEOUT_SECONDS = 25
+    OPENAI_TIMEOUT_SECONDS = 35
 AI_MAX_HISTORY_MESSAGES = 6
 AI_MAX_INPUT_CHARS = 2500
 try:
+    # Reasoning tokens count against the completion budget on FreeAI routes.
+    # Reserve enough room for both the model's internal budget and final text.
     AI_MAX_OUTPUT_TOKENS = min(
-        650, max(300, int(os.getenv("AI_MAX_OUTPUT_TOKENS", "550")))
+        2500, max(700, int(os.getenv("AI_MAX_OUTPUT_TOKENS", "1800")))
     )
 except (TypeError, ValueError):
-    AI_MAX_OUTPUT_TOKENS = 550
+    AI_MAX_OUTPUT_TOKENS = 1800
 AI_REASONING_EFFORT = os.getenv("AI_REASONING_EFFORT", "low").strip().lower()
 if AI_REASONING_EFFORT not in {"low", "medium", "high", "xhigh"}:
     AI_REASONING_EFFORT = "low"
@@ -3708,11 +3710,19 @@ def _openai_response_text(payload):
 
 
 def _user_requests_web_search(user_text):
-    """Enable hosted web search only when the user asks for links or current facts."""
+    """Require an explicit external-search or source request.
+
+    Words such as 'latest' or 'آخرین' alone can refer to the bot's own cached
+    analysis and must not accidentally switch an internal-context question
+    into a web-search request.
+    """
     text = str(user_text or "").lower()
     patterns = (
-        r"\b(?:link|links|url|urls|source|sources|reference|references|search|find|latest|current|today|recent|newest|look up)\b",
-        r"لینک|لینک‌ها|آدرس|منبع|منابع|رفرنس|جستجو|سرچ|پیدا کن|جدیدترین|آخرین|امروز|خبر تازه|اطلاعات به.?روز|الان",
+        r"\b(?:web search|search (?:the )?(?:web|internet|online)|browse (?:the )?web|look up online)\b",
+        r"\b(?:link|links|url|urls|source|sources|reference|references)\b",
+        r"جست(?:جو|وجو)(?:ی)?(?:\s+(?:در\s+)?(?:اینترنت|وب))?|"
+        r"سرچ(?:\s+(?:در\s+)?(?:اینترنت|وب))?|وب(?:\s+(?:را|رو))?\s+بگرد|"
+        r"لینک‌ها?|آدرس|منابع?|رفرنس",
     )
     return any(re.search(pattern, text) for pattern in patterns)
 
@@ -3899,6 +3909,20 @@ async def ai_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def _show_ai_status(waiting_message, source_message, status_text):
+    """Show an AI failure even when Telegram refuses to edit the waiting message."""
+    try:
+        await waiting_message.edit_text(status_text)
+        return
+    except Exception:
+        logger.exception("ai_status_edit_failed_sending_fallback")
+
+    try:
+        await source_message.reply_text(status_text, reply_markup=MAIN_MENU)
+    except Exception:
+        logger.exception("ai_status_fallback_send_failed")
+
+
 async def ai_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (update.message.text or "").strip()
     if not text:
@@ -3922,20 +3946,29 @@ async def ai_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=MAIN_MENU,
         )
         return
-    waiting = await update.message.reply_text("🤖 در حال بررسی سؤال ...", reply_markup=MAIN_MENU)
+
+    # Do not attach the persistent reply keyboard to this temporary message:
+    # Telegram may reject editing messages carrying a ReplyKeyboardMarkup.
+    waiting = await update.message.reply_text("🤖 در حال بررسی سؤال ...")
     try:
         answer = await asyncio.to_thread(_call_openai_assistant, chat_id, text)
         try:
             await waiting.delete()
         except Exception:
-            pass
+            logger.debug("ai_waiting_message_delete_failed")
         await _reply_in_chunks(update.message, "🤖 پاسخ دستیار AI\n\n" + answer)
     except requests.Timeout:
         logger.warning("ai_request_timeout chat_id=%s", chat_id)
-        await waiting.edit_text("پاسخ AI به‌دلیل پایان زمان انتظار دریافت نشد. دوباره تلاش کن.")
+        await _show_ai_status(
+            waiting, update.message,
+            "پاسخ AI در زمان مجاز آماده نشد؛ می‌توانی سؤال را کوتاه‌تر کنی و دوباره بفرستی.",
+        )
     except requests.RequestException:
         logger.exception("ai_network_error")
-        await waiting.edit_text("ارتباط با سرویس AI برقرار نشد. اتصال شبکه را بعداً دوباره امتحان کن.")
+        await _show_ai_status(
+            waiting, update.message,
+            "ارتباط با سرویس AI برقرار نشد. کمی بعد دوباره تلاش کن.",
+        )
     except RuntimeError as error:
         code = str(error)
         logger.warning("ai_request_failed code=%s", code)
@@ -3945,12 +3978,24 @@ async def ai_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             message = "کلید API معتبر نیست یا دسترسی ارائه‌دهنده به مدل فعال نیست؛ کلید و دسترسی مدل را بررسی کن."
         elif code.startswith("AI_HTTP_429") or code.startswith("AI_HTTP_503"):
             message = "سرویس AI فعلاً محدود یا شلوغ است؛ کمی بعد دوباره تلاش کن."
+        elif code == "AI_OUTPUT_TRUNCATED":
+            message = "مدل پیش از تولید پاسخ نهایی به سقف خروجی رسیده است؛ سؤال را کوتاه‌تر کن و دوباره بفرست."
+        elif code == "AI_TOOL_CALL_UNSUPPORTED":
+            message = "مدل درخواست اجرای ابزاری برگرداند که این پنل فعلاً پشتیبانی نمی‌کند."
+        elif code in {"AI_EMPTY_RESPONSE", "AI_EMPTY_CHOICES"}:
+            message = (
+                "FreeAI درخواست را دریافت کرد، اما متن نهایی قابل‌نمایشی برنگرداند. "
+                "ساختار پاسخ برای بررسی در Logs ثبت شده است."
+            )
         else:
             message = "سرویس AI پاسخ معتبر نداد. کد خطا: " + code
-        await waiting.edit_text(message)
+        await _show_ai_status(waiting, update.message, message)
     except Exception:
         logger.exception("ai_unexpected_error")
-        await waiting.edit_text("خطای پیش‌بینی‌نشده در دستیار AI رخ داد؛ Logs را بررسی کن.")
+        await _show_ai_status(
+            waiting, update.message,
+            "خطای پیش‌بینی‌نشده در دستیار AI رخ داد؛ پیام خطا در Logs ثبت شده است.",
+        )
 
 
 async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
