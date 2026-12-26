@@ -13,7 +13,7 @@ import requests
 
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
 FREEAI_DEFAULT_BASE_URL = "https://www.freeai.com/api/v1"
-FREEAI_DEFAULT_MODEL = "auto/coding:free"
+FREEAI_DEFAULT_MODEL = "auto/chat:free"
 
 
 def get_provider_config(environ: Mapping[str, str] | None = None) -> dict[str, str]:
