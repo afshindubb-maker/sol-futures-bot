@@ -33,7 +33,7 @@ jobs:
 
       - name: Check Python syntax
         run: |
-          python -m py_compile bot.py storage_paths.py shadow_experiments.py market_intelligence.py cross_market.py risk_management.py toobit_account.py order_safety.py toobit_execution.py exit_research.py telegram_report_utils.py
+          python -m py_compile bot.py ai_provider.py news_digest.py storage_paths.py shadow_experiments.py market_intelligence.py cross_market.py risk_management.py toobit_account.py order_safety.py toobit_execution.py exit_research.py telegram_report_utils.py
 
       - name: Run complete regression suite
         run: python -m unittest discover -s tests -v
