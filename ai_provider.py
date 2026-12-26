@@ -187,7 +187,10 @@ def _extract_streamed_chat_completion_text(response: requests.Response) -> str:
     returned_model = "unknown"
 
     try:
-        for raw_line in response.iter_lines(decode_unicode=True):
+        # Keep SSE bytes intact here. Requests may guess a non-UTF-8 charset
+        # from the provider's Content-Type and corrupt Persian text before we
+        # get a chance to decode it. Decode each complete line explicitly as UTF-8.
+        for raw_line in response.iter_lines(decode_unicode=False):
             if isinstance(raw_line, bytes):
                 line = raw_line.decode("utf-8", errors="replace").strip()
             elif isinstance(raw_line, str):
