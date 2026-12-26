@@ -178,6 +178,108 @@ def _extract_responses_text(payload: Mapping[str, Any]) -> str:
     return "\n".join(fragments).strip()
 
 
+def _extract_streamed_chat_completion_text(response: requests.Response) -> str:
+    """Read FreeAI SSE output, ignoring keepalives and hidden reasoning."""
+    fragments: list[str] = []
+    finish_reason = None
+    received_done = False
+    returned_model = "unknown"
+
+    try:
+        for raw_line in response.iter_lines(decode_unicode=True):
+            if isinstance(raw_line, bytes):
+                line = raw_line.decode("utf-8", errors="replace").strip()
+            elif isinstance(raw_line, str):
+                line = raw_line.strip()
+            else:
+                continue
+
+            # FreeAI sends SSE comment heartbeats while waiting for a model.
+            if not line or line.startswith(":") or not line.startswith("data:"):
+                continue
+
+            data = line[5:].strip()
+            if data == "[DONE]":
+                received_done = True
+                break
+
+            try:
+                event = json.loads(data)
+            except (TypeError, ValueError):
+                logger.warning("freeai_stream_invalid_event")
+                continue
+            if not isinstance(event, dict):
+                continue
+
+            error = event.get("error")
+            if isinstance(error, dict):
+                code = str(error.get("code") or error.get("type") or "stream_error")
+                safe_code = "".join(
+                    char if char.isalnum() or char in "_-" else "_"
+                    for char in code
+                )[:80] or "stream_error"
+                if code == "upstream_timeout":
+                    raise RuntimeError("AI_HTTP_504_upstream_timeout")
+                if code in {"upstream_error", "no_free_candidates", "models_on_cooldown"}:
+                    raise RuntimeError("AI_HTTP_503_" + safe_code)
+                if code == "task_limit":
+                    raise RuntimeError("AI_HTTP_429_" + safe_code)
+                raise RuntimeError("AI_STREAM_ERROR_" + safe_code)
+
+            model = event.get("model")
+            if isinstance(model, str) and model:
+                returned_model = model[:80]
+
+            choices = event.get("choices")
+            if not isinstance(choices, list):
+                continue
+            for choice in choices:
+                if not isinstance(choice, dict):
+                    continue
+                reason = choice.get("finish_reason")
+                if reason:
+                    finish_reason = str(reason)
+                    if finish_reason == "length":
+                        raise RuntimeError("AI_OUTPUT_TRUNCATED")
+
+                delta = choice.get("delta", {})
+                if not isinstance(delta, dict):
+                    continue
+                if delta.get("tool_calls"):
+                    raise RuntimeError("AI_TOOL_CALL_UNSUPPORTED")
+
+                content = delta.get("content")
+                if isinstance(content, str) and content:
+                    fragments.append(content)
+                elif isinstance(content, list):
+                    piece = _extract_chat_completion_text({
+                        "choices": [{"message": {"content": content}}]
+                    })
+                    if piece:
+                        fragments.append(piece)
+                refusal = delta.get("refusal")
+                if isinstance(refusal, str) and refusal:
+                    fragments.append(refusal)
+    finally:
+        try:
+            response.close()
+        except Exception:
+            pass
+
+    if not received_done:
+        raise RuntimeError("AI_STREAM_INCOMPLETE")
+    answer = "".join(fragments).strip()
+    if not answer:
+        raise RuntimeError("AI_EMPTY_RESPONSE")
+    logger.info(
+        "freeai_stream_completed model=%s finish_reason=%s output_chars=%d",
+        returned_model,
+        finish_reason or "unknown",
+        len(answer),
+    )
+    return answer
+
+
 def complete_text(
     instructions: str,
     messages: list[dict[str, str]],
@@ -186,11 +288,16 @@ def complete_text(
     timeout: int = 25,
     reasoning_effort: str = "low",
     use_web_search: bool = False,
+    model_override: str | None = None,
 ) -> str:
     """Request a text completion from the provider selected in Environment."""
     config = get_provider_config()
     if not config["api_key"]:
         raise RuntimeError("AI_API_KEY_MISSING")
+    if model_override is not None:
+        if config["api_format"] != "chat_completions":
+            raise RuntimeError("AI_MODEL_OVERRIDE_UNSUPPORTED")
+        config = {**config, "model": str(model_override).strip()}
 
     headers = {
         "Authorization": "Bearer " + config["api_key"],
@@ -211,7 +318,7 @@ def complete_text(
                 *messages,
             ],
             "max_tokens": max(1, int(max_output_tokens)),
-            "stream": False,
+            "stream": True,
         }
         # FreeAI documents reasoning_effort for its reasoning auto route. The
         # requested output budget includes reasoning tokens, so callers should
@@ -236,41 +343,19 @@ def complete_text(
         headers=headers,
         json=payload,
         timeout=timeout,
+        stream=(config["api_format"] == "chat_completions"),
     )
     if response.status_code >= 400:
         raise RuntimeError(
             f"AI_HTTP_{response.status_code}_{_response_error_code(response)}"
         )
 
-    result = response.json()
-    if not isinstance(result, dict):
-        raise RuntimeError("AI_INVALID_RESPONSE")
     if config["api_format"] == "chat_completions":
-        answer = _extract_chat_completion_text(result)
-        if not answer:
-            diagnostics = _chat_completion_diagnostics(result)
-            logger.warning(
-                "freeai_empty_response model=%s finish_reason=%s choices=%d "
-                "message_keys=%s content_type=%s content_chars=%d completion_tokens=%s "
-                "tool_calls=%d reasoning_present=%s",
-                diagnostics["returned_model"],
-                diagnostics["finish_reason"],
-                diagnostics["choice_count"],
-                diagnostics["message_keys"] or "none",
-                diagnostics["content_type"],
-                diagnostics["content_chars"],
-                diagnostics["completion_tokens"],
-                diagnostics["tool_call_count"],
-                diagnostics["reasoning_present"],
-            )
-            if diagnostics["finish_reason"] == "length":
-                raise RuntimeError("AI_OUTPUT_TRUNCATED")
-            if diagnostics["tool_call_count"]:
-                raise RuntimeError("AI_TOOL_CALL_UNSUPPORTED")
-            if diagnostics["choice_count"] == 0:
-                raise RuntimeError("AI_EMPTY_CHOICES")
-            raise RuntimeError("AI_EMPTY_RESPONSE")
+        answer = _extract_streamed_chat_completion_text(response)
     else:
+        result = response.json()
+        if not isinstance(result, dict):
+            raise RuntimeError("AI_INVALID_RESPONSE")
         answer = _extract_responses_text(result)
         if not answer:
             raise RuntimeError("AI_EMPTY_RESPONSE")
