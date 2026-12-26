@@ -10,14 +10,14 @@ class AIProviderTests(unittest.TestCase):
         env = {
             "AI_PROVIDER": "freeai",
             "FREEAI_API_KEY": "fai_test_token",
-            "FREEAI_MODEL": "auto/coding:free",
+            "FREEAI_MODEL": "auto/chat:free",
             "FREEAI_BASE_URL": "https://www.freeai.com/api/v1/",
         }
         config = ai_provider.get_provider_config(env)
 
         self.assertEqual(config["provider"], "freeai")
         self.assertEqual(config["endpoint"], "https://www.freeai.com/api/v1/chat/completions")
-        self.assertEqual(config["model"], "auto/coding:free")
+        self.assertEqual(config["model"], "auto/chat:free")
         self.assertEqual(config["key_env"], "FREEAI_API_KEY")
 
     def test_freeai_endpoint_is_not_duplicated(self):
@@ -52,7 +52,7 @@ class AIProviderTests(unittest.TestCase):
     @patch.dict(os.environ, {
         "AI_PROVIDER": "freeai",
         "FREEAI_API_KEY": "fai_test_token",
-        "FREEAI_MODEL": "auto/coding:free",
+        "FREEAI_MODEL": "auto/chat:free",
         "FREEAI_BASE_URL": "https://www.freeai.com/api/v1",
     }, clear=True)
     @patch("ai_provider.requests.post")
@@ -74,7 +74,7 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(answer, "پاسخ آزمایشی")
         args, kwargs = post.call_args
         self.assertEqual(args[0], "https://www.freeai.com/api/v1/chat/completions")
-        self.assertEqual(kwargs["json"]["model"], "auto/coding:free")
+        self.assertEqual(kwargs["json"]["model"], "auto/chat:free")
         self.assertEqual(kwargs["json"]["max_tokens"], 400)
         self.assertEqual(kwargs["json"]["messages"][0]["role"], "system")
         self.assertEqual(kwargs["json"]["messages"][1]["content"], "سلام")
