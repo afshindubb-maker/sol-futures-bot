@@ -60,8 +60,17 @@ from order_safety import (
     parse_contract_spec,
 )
 from storage_paths import resolve_data_dir
-from ai_provider import complete_text as complete_ai_text, get_provider_config, is_configured as is_ai_configured
-from news_digest import build_news_ai_payload, format_news_report, format_news_sources, select_news_items
+from ai_provider import (
+    complete_text as complete_ai_text,
+    get_provider_config,
+    is_configured as is_ai_configured,
+)
+from news_digest import (
+    build_news_ai_payload,
+    format_news_report,
+    format_news_sources,
+    select_news_items,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -5486,12 +5495,16 @@ def main():
         first=10,
     )
 
-    ai_config = get_provider_config()
+    try:
+        ai_provider_name = get_provider_config()["provider"]
+    except ValueError:
+        ai_provider_name = "invalid"
+        logger.warning("ai_provider_configuration_invalid; AI disabled until corrected")
     logger.info(
         "bot_started build=%s news_refresh_seconds=%d ai_provider=%s ai_configured=%s",
         BOT_BUILD,
         NEWS_REFRESH_INTERVAL_SECONDS,
-        ai_config["provider"],
+        ai_provider_name,
         is_ai_configured(),
     )
     try:
