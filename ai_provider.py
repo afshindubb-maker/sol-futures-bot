@@ -5,6 +5,7 @@ API credentials are read only from environment variables and are never logged.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 from typing import Any, Mapping
