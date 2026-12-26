@@ -108,6 +108,14 @@ def _displayable(item: dict[str, Any]) -> bool:
     return True
 
 
+def _safe_timestamp(value: Any) -> float:
+    try:
+        stamp = float(value or 0)
+        return stamp if stamp == stamp and abs(stamp) != float("inf") else 0.0
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
 def select_news_items(news_context: dict[str, Any], max_items: int = 5) -> list[dict[str, Any]]:
     """Select the most material, source-trusted news stories in the current window."""
     raw_items = news_context.get("items", [])
@@ -120,7 +128,7 @@ def select_news_items(news_context: dict[str, Any], max_items: int = 5) -> list[
             _SEVERITY_RANK.get(item.get("severity"), 0),
             _VERIFICATION_RANK.get(item.get("verification"), 0),
             _RELEVANCE_RANK.get(item.get("relevance"), 0),
-            float(item.get("published_ts", 0) or 0),
+            _safe_timestamp(item.get("published_ts", 0)),
         ),
         reverse=True,
     )
