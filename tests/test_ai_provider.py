@@ -81,6 +81,40 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(kwargs["json"]["messages"][1]["content"], "سلام")
         self.assertEqual(kwargs["timeout"], 10)
 
+    @patch("bot.get_provider_config")
+    @patch("bot.complete_ai_text", return_value="پاسخ آزمایشی")
+    def test_freeai_assistant_uses_extended_timeout(self, complete, get_config):
+        get_config.return_value = {
+            "provider": "freeai",
+            "api_key": "test-token",
+            "model": "auto/reasoning:free",
+        }
+
+        answer = bot._call_openai_assistant(987654321, "سلام")
+
+        self.assertEqual(answer, "پاسخ آزمایشی")
+        self.assertGreater(bot.FREEAI_ASSISTANT_TIMEOUT_SECONDS, bot.OPENAI_TIMEOUT_SECONDS)
+        self.assertEqual(
+            complete.call_args.kwargs["timeout"],
+            bot.FREEAI_ASSISTANT_TIMEOUT_SECONDS,
+        )
+
+    @patch("bot.get_provider_config")
+    @patch("bot.complete_ai_text", return_value="پاسخ آزمایشی")
+    def test_openai_assistant_keeps_existing_timeout(self, complete, get_config):
+        get_config.return_value = {
+            "provider": "openai",
+            "api_key": "test-token",
+            "model": "gpt-test",
+        }
+
+        bot._call_openai_assistant(987654322, "سلام")
+
+        self.assertEqual(
+            complete.call_args.kwargs["timeout"],
+            bot.OPENAI_TIMEOUT_SECONDS,
+        )
+
     @patch.dict(os.environ, {
         "AI_PROVIDER": "freeai",
         "FREEAI_API_KEY": "fai_test_token",
