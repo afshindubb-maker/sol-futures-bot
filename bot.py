@@ -4054,6 +4054,8 @@ async def ai_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             message = "کلید API معتبر نیست یا دسترسی ارائه‌دهنده به مدل فعال نیست؛ کلید و دسترسی مدل را بررسی کن."
         elif code.startswith("AI_HTTP_429") or code.startswith("AI_HTTP_503"):
             message = "سرویس AI فعلاً محدود یا شلوغ است؛ کمی بعد دوباره تلاش کن."
+        elif code.startswith("AI_HTTP_502") or code.startswith("AI_HTTP_504"):
+            message = "ارائه‌دهنده FreeAI در این درخواست پاسخ به‌موقع نداد؛ خطا و شناسه درخواست در Logs قابل بررسی است."
         elif code == "AI_OUTPUT_TRUNCATED":
             message = "مدل پیش از تولید پاسخ نهایی به سقف خروجی رسیده است؛ سؤال را کوتاه‌تر کن و دوباره بفرست."
         elif code == "AI_TOOL_CALL_UNSUPPORTED":
