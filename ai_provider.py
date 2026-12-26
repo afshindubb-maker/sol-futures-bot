@@ -5,11 +5,14 @@ API credentials are read only from environment variables and are never logged.
 """
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, Mapping
 
 import requests
 
+
+logger = logging.getLogger(__name__)
 
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
 FREEAI_DEFAULT_BASE_URL = "https://www.freeai.com/api/v1"
@@ -76,28 +79,86 @@ def _response_error_code(response: requests.Response) -> str:
 
 
 def _extract_chat_completion_text(payload: Mapping[str, Any]) -> str:
-    """Extract assistant text from standard Chat Completions response shapes."""
+    """Extract only user-visible assistant text from Chat Completions responses."""
+    direct = payload.get("output_text")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+
     choices = payload.get("choices")
     if not isinstance(choices, list) or not choices:
         return ""
     first = choices[0]
     if not isinstance(first, dict):
         return ""
+
     message = first.get("message", {})
+    if isinstance(message, dict):
+        refusal = message.get("refusal")
+        if isinstance(refusal, str) and refusal.strip():
+            return refusal.strip()
+
+        content = message.get("content")
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            fragments = []
+            for part in content:
+                if isinstance(part, str) and part.strip():
+                    fragments.append(part.strip())
+                elif isinstance(part, dict):
+                    value = part.get("text")
+                    if not isinstance(value, str):
+                        value = part.get("content")
+                    if isinstance(value, str) and value.strip():
+                        fragments.append(value.strip())
+            return "\n".join(fragments).strip()
+
+    # Some OpenAI-compatible gateways still return the legacy text-completion
+    # shape. Do not treat hidden reasoning fields as user-visible answer text.
+    legacy_text = first.get("text")
+    return legacy_text.strip() if isinstance(legacy_text, str) else ""
+
+
+def _chat_completion_diagnostics(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Return safe response-shape metadata; never include generated text."""
+    choices = payload.get("choices")
+    choice_count = len(choices) if isinstance(choices, list) else 0
+    first = choices[0] if choice_count and isinstance(choices[0], dict) else {}
+    message = first.get("message", {}) if isinstance(first, dict) else {}
     if not isinstance(message, dict):
-        return ""
+        message = {}
+
     content = message.get("content")
     if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        fragments = []
-        for part in content:
-            if isinstance(part, dict):
-                value = part.get("text")
-                if isinstance(value, str) and value.strip():
-                    fragments.append(value.strip())
-        return "\n".join(fragments).strip()
-    return ""
+        content_type, content_chars = "string", len(content)
+    elif isinstance(content, list):
+        content_type = "list"
+        content_chars = sum(
+            len(part.get("text", "")) if isinstance(part, dict)
+            and isinstance(part.get("text"), str) else 0
+            for part in content
+        )
+    elif content is None:
+        content_type, content_chars = "null", 0
+    else:
+        content_type, content_chars = type(content).__name__, 0
+
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
+    completion_tokens = usage.get("completion_tokens")
+    return {
+        "returned_model": str(payload.get("model") or "unknown")[:80],
+        "finish_reason": str(first.get("finish_reason") or "unknown")[:40],
+        "choice_count": choice_count,
+        "message_keys": ",".join(sorted(str(key) for key in message.keys()))[:160],
+        "content_type": content_type,
+        "content_chars": content_chars,
+        "completion_tokens": completion_tokens if isinstance(completion_tokens, int) else "unknown",
+        "tool_call_count": len(message.get("tool_calls", []))
+        if isinstance(message.get("tool_calls"), list) else 0,
+        "reasoning_present": bool(message.get("reasoning") or message.get("reasoning_content")),
+    }
 
 
 def _extract_responses_text(payload: Mapping[str, Any]) -> str:
@@ -152,6 +213,12 @@ def complete_text(
             "max_tokens": max(1, int(max_output_tokens)),
             "stream": False,
         }
+        # FreeAI documents reasoning_effort for its reasoning auto route. The
+        # requested output budget includes reasoning tokens, so callers should
+        # reserve enough headroom for a visible final answer.
+        if config["model"].startswith("auto/reasoning"):
+            effort = reasoning_effort if reasoning_effort in {"low", "medium", "high"} else "low"
+            payload["reasoning_effort"] = effort
     else:
         payload = {
             "model": config["model"],
@@ -180,8 +247,31 @@ def complete_text(
         raise RuntimeError("AI_INVALID_RESPONSE")
     if config["api_format"] == "chat_completions":
         answer = _extract_chat_completion_text(result)
+        if not answer:
+            diagnostics = _chat_completion_diagnostics(result)
+            logger.warning(
+                "freeai_empty_response model=%s finish_reason=%s choices=%d "
+                "message_keys=%s content_type=%s content_chars=%d completion_tokens=%s "
+                "tool_calls=%d reasoning_present=%s",
+                diagnostics["returned_model"],
+                diagnostics["finish_reason"],
+                diagnostics["choice_count"],
+                diagnostics["message_keys"] or "none",
+                diagnostics["content_type"],
+                diagnostics["content_chars"],
+                diagnostics["completion_tokens"],
+                diagnostics["tool_call_count"],
+                diagnostics["reasoning_present"],
+            )
+            if diagnostics["finish_reason"] == "length":
+                raise RuntimeError("AI_OUTPUT_TRUNCATED")
+            if diagnostics["tool_call_count"]:
+                raise RuntimeError("AI_TOOL_CALL_UNSUPPORTED")
+            if diagnostics["choice_count"] == 0:
+                raise RuntimeError("AI_EMPTY_CHOICES")
+            raise RuntimeError("AI_EMPTY_RESPONSE")
     else:
         answer = _extract_responses_text(result)
-    if not answer:
-        raise RuntimeError("AI_EMPTY_RESPONSE")
+        if not answer:
+            raise RuntimeError("AI_EMPTY_RESPONSE")
     return answer
