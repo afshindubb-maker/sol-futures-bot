@@ -141,6 +141,13 @@ try:
     )
 except (TypeError, ValueError):
     FREEAI_ASSISTANT_TIMEOUT_SECONDS = 60
+try:
+    # The fast chat route is intended for ordinary questions and short summaries.
+    FREEAI_CHAT_TIMEOUT_SECONDS = min(
+        60, max(20, int(os.getenv("FREEAI_CHAT_TIMEOUT_SECONDS", "35")))
+    )
+except (TypeError, ValueError):
+    FREEAI_CHAT_TIMEOUT_SECONDS = 35
 AI_MAX_HISTORY_MESSAGES = 6
 AI_MAX_INPUT_CHARS = 2500
 try:
@@ -3766,6 +3773,22 @@ def _is_bot_related_question(user_text):
     return any(re.search(pattern, text) for pattern in patterns)
 
 
+def _ai_requires_deep_reasoning(user_text):
+    """Keep normal chat on FreeAI's fast route; reserve reasoning for complex asks."""
+    text = str(user_text or "")
+    advanced_pattern = (
+        r"تحلیل\s*(?:عمیق|جامع|کامل|مفصل|تخصصی)|"
+        r"بررسی\s*(?:عمیق|جامع|کامل|مفصل|تخصصی)|"
+        r"همه\s*(?:عامل|عوامل|مولفه|مولفه‌ها|فاکتور)|"
+        r"چند\s*(?:عاملی|بعدی|مرحله|تایم.?فریم)|"
+        r"سناریو(?:ها|های)?|مقایسه|"
+        r"\b(?:ICT|SMC|LIT|NDS)\b|order\s*flow|price\s*action|"
+        r"volume\s*profile|market\s*structure|"
+        r"\b(?:deep|comprehensive|detailed|multi[- ]factor|scenario|compare)\b"
+    )
+    return bool(re.search(advanced_pattern, text, flags=re.IGNORECASE))
+
+
 def _call_openai_assistant(chat_id, user_text):
     config = get_provider_config()
     if not config["api_key"]:
@@ -3797,24 +3820,43 @@ def _call_openai_assistant(chat_id, user_text):
         ),
     }]
 
-    output_budget = AI_MAX_OUTPUT_TOKENS
-    if config["provider"] == "freeai" and config["model"].startswith("auto/reasoning"):
-        output_budget = FREEAI_REASONING_MAX_OUTPUT_TOKENS
+    assistant_model = config["model"]
+    model_override = None
+    if (
+        config["provider"] == "freeai"
+        and config["model"].startswith("auto/reasoning")
+        and not _ai_requires_deep_reasoning(user_text)
+    ):
+        # Normal questions do not need a slower reasoning route.
+        assistant_model = "auto/chat:free"
+        model_override = assistant_model
 
+    use_reasoning_route = (
+        config["provider"] == "freeai"
+        and assistant_model.startswith("auto/reasoning")
+    )
+    output_budget = (
+        FREEAI_REASONING_MAX_OUTPUT_TOKENS
+        if use_reasoning_route
+        else AI_MAX_OUTPUT_TOKENS
+    )
     request_timeout = (
         FREEAI_ASSISTANT_TIMEOUT_SECONDS
+        if use_reasoning_route
+        else FREEAI_CHAT_TIMEOUT_SECONDS
         if config["provider"] == "freeai"
         else OPENAI_TIMEOUT_SECONDS
     )
     request_started = time.monotonic()
     logger.info(
-        "ai_request_started chat_id=%s provider=%s web_search=%s model=%s output_budget=%d timeout_s=%d",
+        "ai_request_started chat_id=%s provider=%s web_search=%s model=%s output_budget=%d timeout_s=%d streaming=%s",
         chat_id,
         config["provider"],
         wants_web_search,
-        config["model"],
+        assistant_model,
         output_budget,
         request_timeout,
+        config["provider"] == "freeai",
     )
     try:
         answer = complete_ai_text(
@@ -3824,6 +3866,7 @@ def _call_openai_assistant(chat_id, user_text):
             timeout=request_timeout,
             reasoning_effort=AI_REASONING_EFFORT,
             use_web_search=wants_web_search,
+            model_override=model_override,
         )
     except requests.Timeout:
         logger.warning(
@@ -4011,10 +4054,14 @@ async def ai_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             message = "کلید API معتبر نیست یا دسترسی ارائه‌دهنده به مدل فعال نیست؛ کلید و دسترسی مدل را بررسی کن."
         elif code.startswith("AI_HTTP_429") or code.startswith("AI_HTTP_503"):
             message = "سرویس AI فعلاً محدود یا شلوغ است؛ کمی بعد دوباره تلاش کن."
+        elif code.startswith("AI_HTTP_502") or code.startswith("AI_HTTP_504"):
+            message = "ارائه‌دهنده FreeAI در این درخواست پاسخ به‌موقع نداد؛ خطا و شناسه درخواست در Logs قابل بررسی است."
         elif code == "AI_OUTPUT_TRUNCATED":
             message = "مدل پیش از تولید پاسخ نهایی به سقف خروجی رسیده است؛ سؤال را کوتاه‌تر کن و دوباره بفرست."
         elif code == "AI_TOOL_CALL_UNSUPPORTED":
             message = "مدل درخواست اجرای ابزاری برگرداند که این پنل فعلاً پشتیبانی نمی‌کند."
+        elif code == "AI_STREAM_INCOMPLETE":
+            message = "جریان پاسخ FreeAI پیش از پایان قطع شد؛ لطفاً کمی بعد دوباره تلاش کن."
         elif code in {"AI_EMPTY_RESPONSE", "AI_EMPTY_CHOICES"}:
             message = (
                 "FreeAI درخواست را دریافت کرد، اما متن نهایی قابل‌نمایشی برنگرداند. "
