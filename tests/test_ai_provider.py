@@ -60,9 +60,10 @@ class AIProviderTests(unittest.TestCase):
     def test_freeai_request_uses_chat_payload(self, post):
         response = Mock()
         response.status_code = 200
-        response.json.return_value = {
-            "choices": [{"message": {"content": "پاسخ آزمایشی"}}]
-        }
+        response.iter_lines.return_value = iter([
+            'data: {"choices":[{"delta":{"content":"پاسخ آزمایشی"},"finish_reason":null}]}',
+            "data: [DONE]",
+        ])
         post.return_value = response
 
         answer = ai_provider.complete_text(
@@ -80,23 +81,49 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(kwargs["json"]["messages"][0]["role"], "system")
         self.assertEqual(kwargs["json"]["messages"][1]["content"], "سلام")
         self.assertEqual(kwargs["timeout"], 10)
+        self.assertTrue(kwargs["stream"])
+        self.assertTrue(kwargs["json"]["stream"])
 
     @patch("bot.get_provider_config")
     @patch("bot.complete_ai_text", return_value="پاسخ آزمایشی")
-    def test_freeai_assistant_uses_extended_timeout(self, complete, get_config):
+    def test_freeai_short_question_uses_fast_chat_route(self, complete, get_config):
         get_config.return_value = {
             "provider": "freeai",
             "api_key": "test-token",
             "model": "auto/reasoning:free",
         }
 
-        answer = bot._call_openai_assistant(987654321, "سلام")
+        answer = bot._call_openai_assistant(987654321, "وضعیت فعلی SOL برای ورود چیست؟")
 
         self.assertEqual(answer, "پاسخ آزمایشی")
-        self.assertGreater(bot.FREEAI_ASSISTANT_TIMEOUT_SECONDS, bot.OPENAI_TIMEOUT_SECONDS)
+        self.assertEqual(complete.call_args.kwargs["model_override"], "auto/chat:free")
+        self.assertEqual(
+            complete.call_args.kwargs["timeout"],
+            bot.FREEAI_CHAT_TIMEOUT_SECONDS,
+        )
+
+    @patch("bot.get_provider_config")
+    @patch("bot.complete_ai_text", return_value="پاسخ آزمایشی")
+    def test_freeai_deep_analysis_keeps_reasoning_route(self, complete, get_config):
+        get_config.return_value = {
+            "provider": "freeai",
+            "api_key": "test-token",
+            "model": "auto/reasoning:free",
+        }
+
+        bot._call_openai_assistant(
+            987654323,
+            "یک تحلیل جامع و چندعاملی SOL با ICT و Order Flow ارائه بده."
+        )
+
+        self.assertIsNone(complete.call_args.kwargs["model_override"])
         self.assertEqual(
             complete.call_args.kwargs["timeout"],
             bot.FREEAI_ASSISTANT_TIMEOUT_SECONDS,
+        )
+        self.assertEqual(
+            complete.call_args.kwargs["max_output_tokens"],
+            bot.FREEAI_REASONING_MAX_OUTPUT_TOKENS,
         )
 
     @patch("bot.get_provider_config")
@@ -124,10 +151,10 @@ class AIProviderTests(unittest.TestCase):
     def test_reasoning_route_receives_reasoning_effort_and_output_budget(self, post):
         response = Mock()
         response.status_code = 200
-        response.json.return_value = {
-            "model": "provider/reasoning-model",
-            "choices": [{"message": {"content": "تحلیل آزمایشی"}, "finish_reason": "stop"}],
-        }
+        response.iter_lines.return_value = iter([
+            'data: {"model":"provider/reasoning-model","choices":[{"delta":{"content":"تحلیل آزمایشی"},"finish_reason":"stop"}]}',
+            "data: [DONE]",
+        ])
         post.return_value = response
 
         answer = ai_provider.complete_text(
@@ -152,14 +179,10 @@ class AIProviderTests(unittest.TestCase):
     def test_empty_truncated_reasoning_response_has_specific_error(self, post):
         response = Mock()
         response.status_code = 200
-        response.json.return_value = {
-            "model": "provider/reasoning-model",
-            "choices": [{
-                "message": {"content": None},
-                "finish_reason": "length",
-            }],
-            "usage": {"completion_tokens": 1800},
-        }
+        response.iter_lines.return_value = iter([
+            'data: {"model":"provider/reasoning-model","choices":[{"delta":{"content":"متن ناقص"},"finish_reason":"length"}]}',
+            "data: [DONE]",
+        ])
         post.return_value = response
 
         with self.assertRaisesRegex(RuntimeError, "AI_OUTPUT_TRUNCATED"):
@@ -167,6 +190,26 @@ class AIProviderTests(unittest.TestCase):
                 "دستور سیستم",
                 [{"role": "user", "content": "تحلیل کن"}],
                 max_output_tokens=1800,
+            )
+
+    @patch.dict(os.environ, {
+        "AI_PROVIDER": "freeai",
+        "FREEAI_API_KEY": "fai_test_token",
+        "FREEAI_MODEL": "auto/chat:free",
+    }, clear=True)
+    @patch("ai_provider.requests.post")
+    def test_stream_error_event_maps_upstream_timeout(self, post):
+        response = Mock()
+        response.status_code = 200
+        response.iter_lines.return_value = iter([
+            'data: {"error":{"code":"upstream_timeout"}}',
+        ])
+        post.return_value = response
+
+        with self.assertRaisesRegex(RuntimeError, "AI_HTTP_504_upstream_timeout"):
+            ai_provider.complete_text(
+                "دستور سیستم",
+                [{"role": "user", "content": "سلام"}],
             )
 
     def test_chat_completion_parser_does_not_expose_hidden_reasoning(self):
@@ -205,6 +248,11 @@ class AIProviderTests(unittest.TestCase):
     @patch.dict(os.environ, {"AI_PROVIDER": "freeai"}, clear=True)
     def test_selected_provider_without_key_is_not_configured(self):
         self.assertFalse(ai_provider.is_configured())
+
+    def test_ai_reasoning_intent_detection(self):
+        self.assertFalse(bot._ai_requires_deep_reasoning("وضعیت فعلی SOL برای ورود چیست؟"))
+        self.assertTrue(bot._ai_requires_deep_reasoning("یک تحلیل جامع و چندعاملی SOL بده"))
+        self.assertTrue(bot._ai_requires_deep_reasoning("Explain the order flow and market structure"))
 
     def test_unknown_provider_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "AI_PROVIDER_UNSUPPORTED"):
