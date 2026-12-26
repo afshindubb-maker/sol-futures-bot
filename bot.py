@@ -129,20 +129,26 @@ OPENAI_API_URL = "https://api.openai.com/v1/responses"
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6.2-astra")
 try:
     OPENAI_TIMEOUT_SECONDS = min(
-        45, max(15, int(os.getenv("OPENAI_TIMEOUT_SECONDS", "35")))
+        30, max(10, int(os.getenv("OPENAI_TIMEOUT_SECONDS", "25")))
     )
 except (TypeError, ValueError):
-    OPENAI_TIMEOUT_SECONDS = 35
+    OPENAI_TIMEOUT_SECONDS = 25
 AI_MAX_HISTORY_MESSAGES = 6
 AI_MAX_INPUT_CHARS = 2500
 try:
-    # Reasoning tokens count against the completion budget on FreeAI routes.
-    # Reserve enough room for both the model's internal budget and final text.
     AI_MAX_OUTPUT_TOKENS = min(
-        2500, max(700, int(os.getenv("AI_MAX_OUTPUT_TOKENS", "1800")))
+        650, max(300, int(os.getenv("AI_MAX_OUTPUT_TOKENS", "550")))
     )
 except (TypeError, ValueError):
-    AI_MAX_OUTPUT_TOKENS = 1800
+    AI_MAX_OUTPUT_TOKENS = 550
+try:
+    # FreeAI reasoning tokens count against the output budget. Use a larger
+    # budget only for that provider/model so OpenAI and chat routes stay unchanged.
+    FREEAI_REASONING_MAX_OUTPUT_TOKENS = min(
+        2500, max(700, int(os.getenv("FREEAI_REASONING_MAX_OUTPUT_TOKENS", "1800")))
+    )
+except (TypeError, ValueError):
+    FREEAI_REASONING_MAX_OUTPUT_TOKENS = 1800
 AI_REASONING_EFFORT = os.getenv("AI_REASONING_EFFORT", "low").strip().lower()
 if AI_REASONING_EFFORT not in {"low", "medium", "high", "xhigh"}:
     AI_REASONING_EFFORT = "low"
@@ -3722,7 +3728,7 @@ def _user_requests_web_search(user_text):
         r"\b(?:link|links|url|urls|source|sources|reference|references)\b",
         r"جست(?:جو|وجو)(?:ی)?(?:\s+(?:در\s+)?(?:اینترنت|وب))?|"
         r"سرچ(?:\s+(?:در\s+)?(?:اینترنت|وب))?|وب(?:\s+(?:را|رو))?\s+بگرد|"
-        r"لینک‌ها?|آدرس|منابع?|رفرنس",
+        r"لینک|آدرس|منبع|رفرنس",
     )
     return any(re.search(pattern, text) for pattern in patterns)
 
@@ -3783,19 +3789,24 @@ def _call_openai_assistant(chat_id, user_text):
         ),
     }]
 
+    output_budget = AI_MAX_OUTPUT_TOKENS
+    if config["provider"] == "freeai" and config["model"].startswith("auto/reasoning"):
+        output_budget = FREEAI_REASONING_MAX_OUTPUT_TOKENS
+
     request_started = time.monotonic()
     logger.info(
-        "ai_request_started chat_id=%s provider=%s web_search=%s model=%s",
+        "ai_request_started chat_id=%s provider=%s web_search=%s model=%s output_budget=%d",
         chat_id,
         config["provider"],
         wants_web_search,
         config["model"],
+        output_budget,
     )
     try:
         answer = complete_ai_text(
             instructions,
             input_messages,
-            max_output_tokens=AI_MAX_OUTPUT_TOKENS,
+            max_output_tokens=output_budget,
             timeout=OPENAI_TIMEOUT_SECONDS,
             reasoning_effort=AI_REASONING_EFFORT,
             use_web_search=wants_web_search,
