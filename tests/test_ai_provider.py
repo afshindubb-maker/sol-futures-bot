@@ -195,6 +195,33 @@ class AIProviderTests(unittest.TestCase):
     @patch.dict(os.environ, {
         "AI_PROVIDER": "freeai",
         "FREEAI_API_KEY": "fai_test_token",
+        "FREEAI_MODEL": "auto/reasoning:free",
+    }, clear=True)
+    @patch("ai_provider.requests.post")
+    def test_model_override_uses_fast_chat_route(self, post):
+        response = Mock()
+        response.status_code = 200
+        response.iter_lines.return_value = iter([
+            'data: {"choices":[{"delta":{"reasoning":"internal","content":"پاسخ آشکار"},"finish_reason":null}]}',
+            "data: [DONE]",
+        ])
+        post.return_value = response
+
+        answer = ai_provider.complete_text(
+            "دستور سیستم",
+            [{"role": "user", "content": "سلام"}],
+            model_override="auto/chat:free",
+        )
+
+        self.assertEqual(answer, "پاسخ آشکار")
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["model"], "auto/chat:free")
+        self.assertNotIn("reasoning_effort", payload)
+        self.assertTrue(payload["stream"])
+
+    @patch.dict(os.environ, {
+        "AI_PROVIDER": "freeai",
+        "FREEAI_API_KEY": "fai_test_token",
         "FREEAI_MODEL": "auto/chat:free",
     }, clear=True)
     @patch("ai_provider.requests.post")
