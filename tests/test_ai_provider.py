@@ -154,6 +154,29 @@ class AIProviderTests(unittest.TestCase):
     @patch.dict(os.environ, {
         "AI_PROVIDER": "freeai",
         "FREEAI_API_KEY": "fai_test_token",
+        "FREEAI_MODEL": "auto/chat:free",
+    }, clear=True)
+    @patch("ai_provider.requests.post")
+    def test_freeai_stream_decodes_persian_utf8_bytes(self, post):
+        response = Mock()
+        response.status_code = 200
+        response.iter_lines.return_value = iter([
+            'data: {"choices":[{"delta":{"content":"وضعیت ورود فعلی SOL مناسب نیست."},"finish_reason":null}]}'.encode("utf-8"),
+            b"data: [DONE]",
+        ])
+        post.return_value = response
+
+        answer = ai_provider.complete_text(
+            "دستور سیستم",
+            [{"role": "user", "content": "وضعیت؟"}],
+        )
+
+        self.assertEqual(answer, "وضعیت ورود فعلی SOL مناسب نیست.")
+        response.iter_lines.assert_called_once_with(decode_unicode=False)
+
+    @patch.dict(os.environ, {
+        "AI_PROVIDER": "freeai",
+        "FREEAI_API_KEY": "fai_test_token",
         "FREEAI_MODEL": "auto/reasoning:free",
     }, clear=True)
     @patch("ai_provider.requests.post")
