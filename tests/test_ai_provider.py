@@ -101,6 +101,11 @@ class AIProviderTests(unittest.TestCase):
             complete.call_args.kwargs["timeout"],
             bot.FREEAI_CHAT_TIMEOUT_SECONDS,
         )
+        self.assertEqual(
+            complete.call_args.kwargs["max_output_tokens"],
+            bot.FREEAI_CHAT_MAX_OUTPUT_TOKENS,
+        )
+        self.assertGreater(bot.FREEAI_CHAT_MAX_OUTPUT_TOKENS, bot.AI_MAX_OUTPUT_TOKENS)
 
     @patch("bot.get_provider_config")
     @patch("bot.complete_ai_text", return_value="پاسخ آزمایشی")
@@ -140,6 +145,10 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(
             complete.call_args.kwargs["timeout"],
             bot.OPENAI_TIMEOUT_SECONDS,
+        )
+        self.assertEqual(
+            complete.call_args.kwargs["max_output_tokens"],
+            bot.AI_MAX_OUTPUT_TOKENS,
         )
 
     @patch.dict(os.environ, {

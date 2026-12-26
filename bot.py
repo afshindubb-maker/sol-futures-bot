@@ -148,6 +148,14 @@ try:
     )
 except (TypeError, ValueError):
     FREEAI_CHAT_TIMEOUT_SECONDS = 35
+try:
+    # FreeAI's fast route has a separate output budget; do not inherit
+    # OpenAI's deliberately conservative token cap.
+    FREEAI_CHAT_MAX_OUTPUT_TOKENS = min(
+        4000, max(700, int(os.getenv("FREEAI_CHAT_MAX_OUTPUT_TOKENS", "2500")))
+    )
+except (TypeError, ValueError):
+    FREEAI_CHAT_MAX_OUTPUT_TOKENS = 2500
 AI_MAX_HISTORY_MESSAGES = 6
 AI_MAX_INPUT_CHARS = 2500
 try:
@@ -3838,6 +3846,8 @@ def _call_openai_assistant(chat_id, user_text):
     output_budget = (
         FREEAI_REASONING_MAX_OUTPUT_TOKENS
         if use_reasoning_route
+        else FREEAI_CHAT_MAX_OUTPUT_TOKENS
+        if config["provider"] == "freeai"
         else AI_MAX_OUTPUT_TOKENS
     )
     request_timeout = (
