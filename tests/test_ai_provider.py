@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import ai_provider
+import bot
 
 
 class AIProviderTests(unittest.TestCase):
@@ -157,6 +158,15 @@ class AIProviderTests(unittest.TestCase):
             }),
             "نمی‌توانم در این مورد کمک کنم.",
         )
+
+    def test_latest_internal_sol_analysis_does_not_trigger_web_search(self):
+        question = "لطفاً آخرین تحلیل SOL را از داده‌های خود ربات بخوان."
+        self.assertTrue(bot._is_bot_related_question(question))
+        self.assertFalse(bot._user_requests_web_search(question))
+
+    def test_explicit_external_search_and_source_requests_are_detected(self):
+        self.assertTrue(bot._user_requests_web_search("در اینترنت جستجو کن"))
+        self.assertTrue(bot._user_requests_web_search("لطفاً لینک و منبع را بده"))
 
     @patch.dict(os.environ, {"AI_PROVIDER": "freeai"}, clear=True)
     def test_selected_provider_without_key_is_not_configured(self):
