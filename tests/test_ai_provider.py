@@ -80,6 +80,84 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(kwargs["json"]["messages"][1]["content"], "سلام")
         self.assertEqual(kwargs["timeout"], 10)
 
+    @patch.dict(os.environ, {
+        "AI_PROVIDER": "freeai",
+        "FREEAI_API_KEY": "fai_test_token",
+        "FREEAI_MODEL": "auto/reasoning:free",
+    }, clear=True)
+    @patch("ai_provider.requests.post")
+    def test_reasoning_route_receives_reasoning_effort_and_output_budget(self, post):
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {
+            "model": "provider/reasoning-model",
+            "choices": [{"message": {"content": "تحلیل آزمایشی"}, "finish_reason": "stop"}],
+        }
+        post.return_value = response
+
+        answer = ai_provider.complete_text(
+            "دستور سیستم",
+            [{"role": "user", "content": "تحلیل کن"}],
+            max_output_tokens=1800,
+            reasoning_effort="low",
+            timeout=30,
+        )
+
+        self.assertEqual(answer, "تحلیل آزمایشی")
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["max_tokens"], 1800)
+        self.assertEqual(payload["reasoning_effort"], "low")
+
+    @patch.dict(os.environ, {
+        "AI_PROVIDER": "freeai",
+        "FREEAI_API_KEY": "fai_test_token",
+        "FREEAI_MODEL": "auto/reasoning:free",
+    }, clear=True)
+    @patch("ai_provider.requests.post")
+    def test_empty_truncated_reasoning_response_has_specific_error(self, post):
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {
+            "model": "provider/reasoning-model",
+            "choices": [{
+                "message": {"content": None},
+                "finish_reason": "length",
+            }],
+            "usage": {"completion_tokens": 1800},
+        }
+        post.return_value = response
+
+        with self.assertRaisesRegex(RuntimeError, "AI_OUTPUT_TRUNCATED"):
+            ai_provider.complete_text(
+                "دستور سیستم",
+                [{"role": "user", "content": "تحلیل کن"}],
+                max_output_tokens=1800,
+            )
+
+    def test_chat_completion_parser_does_not_expose_hidden_reasoning(self):
+        payload = {
+            "choices": [{
+                "message": {
+                    "content": None,
+                    "reasoning": "متن استدلال پنهان",
+                },
+                "finish_reason": "length",
+            }]
+        }
+        self.assertEqual(ai_provider._extract_chat_completion_text(payload), "")
+
+    def test_chat_completion_parser_supports_refusal_and_top_level_output_text(self):
+        self.assertEqual(
+            ai_provider._extract_chat_completion_text({"output_text": "پاسخ نهایی"}),
+            "پاسخ نهایی",
+        )
+        self.assertEqual(
+            ai_provider._extract_chat_completion_text({
+                "choices": [{"message": {"refusal": "نمی‌توانم در این مورد کمک کنم."}}]
+            }),
+            "نمی‌توانم در این مورد کمک کنم.",
+        )
+
     @patch.dict(os.environ, {"AI_PROVIDER": "freeai"}, clear=True)
     def test_selected_provider_without_key_is_not_configured(self):
         self.assertFalse(ai_provider.is_configured())
