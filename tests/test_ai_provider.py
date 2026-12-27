@@ -559,25 +559,17 @@ class AIProviderTests(unittest.TestCase):
 
     def test_news_headline_translation_stores_persian_title(self):
         items = [{"id": "story-1", "title": "Coinbase confirms security incident"}]
-        translated = {
-            "translations": [
-                {"id": "story-1", "title_fa": "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"}
-            ]
-        }
         with patch("bot.is_ai_configured", return_value=True), \
-             patch("bot.complete_ai_text", return_value=json.dumps(translated, ensure_ascii=False)) as complete, \
+             patch("bot.complete_ai_text", return_value="کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد") as complete, \
              patch("bot._news_is_displayable", return_value=True), \
              patch("bot._news_display_rank", return_value=1):
             count = bot._translate_news_headlines(items)
 
         self.assertEqual(complete.call_args.kwargs["model_override"], "auto/chat:free")
-        self.assertEqual(complete.call_args.kwargs["max_output_tokens"], 320)
+        self.assertEqual(complete.call_args.kwargs["max_output_tokens"], 220)
         self.assertIs(complete.call_args.kwargs["reasoning_enabled"], False)
-        sent_items = json.loads(complete.call_args.args[1][0]["content"])["items"]
-        self.assertEqual(sent_items, [{
-            "id": "story-1",
-            "title": "Coinbase confirms security incident",
-        }])
+        sent = complete.call_args.args[1][0]["content"]
+        self.assertEqual(sent, "Coinbase confirms security incident")
         self.assertEqual(count, 1)
         self.assertEqual(
             items[0]["title_fa"],
@@ -589,18 +581,14 @@ class AIProviderTests(unittest.TestCase):
             {"id": "story-a", "title": "Bitcoin market rises"},
             {"id": "story-b", "title": "Solana network upgrade"},
         ]
-        replies = [
-            json.dumps({"translations": [{"id": "story-a", "title_fa": "بازار بیت‌کوین رشد کرد"}]}, ensure_ascii=False),
-            json.dumps({"translations": [{"id": "story-b", "title_fa": "ارتقای شبکه سولانا"}]}, ensure_ascii=False),
-        ]
+        replies = ["بازار بیت‌کوین رشد کرد", "ارتقای شبکه سولانا"]
         with patch("bot.is_ai_configured", return_value=True), patch("bot.complete_ai_text", side_effect=replies) as complete, patch("bot._news_is_displayable", return_value=True), patch("bot._news_display_rank", side_effect=lambda item: 2 if item["id"] == "story-a" else 1):
             count = bot._translate_news_headlines(items, max_items=2)
 
         self.assertEqual(count, 2)
         self.assertEqual(complete.call_count, 2)
         for call in complete.call_args_list:
-            sent = json.loads(call.args[1][0]["content"])["items"]
-            self.assertEqual(len(sent), 1)
+            self.assertIsInstance(call.args[1][0]["content"], str)
         self.assertEqual(items[0]["title_fa"], "بازار بیت‌کوین رشد کرد")
         self.assertEqual(items[1]["title_fa"], "ارتقای شبکه سولانا")
 
@@ -610,45 +598,43 @@ class AIProviderTests(unittest.TestCase):
             {"id": "story-good", "title": "Solana network upgrade"},
         ]
         replies = [
-            json.dumps({"translations": [{"id": "story-bad", "title_fa": "گزارش شرکت slowed"}]}, ensure_ascii=False),
-            json.dumps({"translations": [{"id": "story-good", "title_fa": "ارتقای شبکه سولانا"}]}, ensure_ascii=False),
+            "گزارش شرکت slowed",
+            "گزارش شرکت slowed",
+            "ارتقای شبکه سولانا",
         ]
         with patch("bot.is_ai_configured", return_value=True), patch("bot.complete_ai_text", side_effect=replies), patch("bot._news_is_displayable", return_value=True), patch("bot._news_display_rank", return_value=1):
             count = bot._translate_news_headlines(items, max_items=2)
 
         self.assertEqual(count, 1)
         self.assertNotIn("title_fa", items[0])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 3)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 4)
         self.assertEqual(items[1]["title_fa"], "ارتقای شبکه سولانا")
 
-    def test_news_headline_translation_accepts_literal_newline_in_json_string(self):
-        items = [{"id": "story-newline", "title": "Coinbase confirms security incident"}]
-        raw = '{"translations":[{"id":"story-newline","title_fa":"کوین‌بیس رخداد امنیتی را\nتأیید کرد"}]}'
+    def test_news_headline_retry_repairs_latin_fragments(self):
+        items = [{"id": "story-repair", "title": "Coinbase confirms security incident"}]
+        replies = [
+            "کوین‌بیس رخداد امنیتی را Coinbase تأیید کرد",
+            "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد",
+        ]
         with patch("bot.is_ai_configured", return_value=True), \
-             patch("bot.complete_ai_text", return_value=raw), \
+             patch("bot.complete_ai_text", side_effect=replies) as complete, \
              patch("bot._news_is_displayable", return_value=True), \
              patch("bot._news_display_rank", return_value=1):
             count = bot._translate_news_headlines(items)
 
         self.assertEqual(count, 1)
-        self.assertEqual(items[0]["title_fa"], "کوین‌بیس رخداد امنیتی را تأیید کرد")
-        self.assertNotIn("title_fa_rejected", items[0])
+        self.assertEqual(complete.call_count, 2)
+        self.assertEqual(items[0]["title_fa"], "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد")
 
     def test_news_headline_rejected_by_older_validator_is_retried(self):
         items = [{
             "id": "story-old-rejection",
             "title": "Coinbase confirms security incident",
             "title_fa_rejected": True,
-            "title_fa_rejected_version": 2,
+            "title_fa_rejected_version": 3,
         }]
-        translated = {
-            "translations": [{
-                "id": "story-old-rejection",
-                "title_fa": "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد",
-            }]
-        }
         with patch("bot.is_ai_configured", return_value=True), \
-             patch("bot.complete_ai_text", return_value=json.dumps(translated, ensure_ascii=False)), \
+             patch("bot.complete_ai_text", return_value="کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"), \
              patch("bot._news_is_displayable", return_value=True), \
              patch("bot._news_display_rank", return_value=1):
             count = bot._translate_news_headlines(items)
@@ -660,16 +646,9 @@ class AIProviderTests(unittest.TestCase):
 
     def test_news_headline_translation_rejects_mixed_language_output(self):
         items = [{"id": "story-mixed", "title": "Coinbase confirms a security incident"}]
-        translated = {
-            "translations": [
-                {
-                    "id": "story-mixed",
-                    "title_fa": "کوین‌بیس مورد حمله قرار گرفت - Yahoo_fn",
-                }
-            ]
-        }
+        mixed = "کوین‌بیس مورد حمله قرار گرفت - Yahoo_fn"
         with patch("bot.is_ai_configured", return_value=True), \
-             patch("bot.complete_ai_text", return_value=json.dumps(translated, ensure_ascii=False)) as complete, \
+             patch("bot.complete_ai_text", side_effect=[mixed, mixed]) as complete, \
              patch("bot._news_is_displayable", return_value=True), \
              patch("bot._news_display_rank", return_value=1):
             count = bot._translate_news_headlines(items)
@@ -679,7 +658,8 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(second_count, 0)
         self.assertNotIn("title_fa", items[0])
         self.assertTrue(items[0]["title_fa_rejected"])
-        self.assertEqual(complete.call_count, 1)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 4)
+        self.assertEqual(complete.call_count, 2)
 
     def test_market_report_hides_mixed_language_cached_headline(self):
         context = {
