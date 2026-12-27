@@ -3041,12 +3041,15 @@ def _translate_news_headlines(items, max_items=5):
         and _news_clean_text(item.get("title", ""), 220)
     ]
     candidates.sort(key=_news_display_rank, reverse=True)
-    candidates = candidates[:max(0, min(8, int(max_items)))]
+    # Remove already translated or rejected items before applying the per-refresh
+    # limit. Otherwise the same rejected top headlines can starve the queue and
+    # prevent lower-ranked, still-untranslated stories from ever being attempted.
     candidates = [
         item for item in candidates
         if item.get("title_fa_rejected_version") != NEWS_HEADLINE_VALIDATION_VERSION
         and not _news_is_valid_persian_headline(item.get("title_fa", ""))
     ]
+    candidates = candidates[:max(0, min(8, int(max_items)))]
     if not candidates:
         return 0
 
