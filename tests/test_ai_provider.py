@@ -1,4 +1,5 @@
 import os
+import json
 import unittest
 from unittest.mock import Mock, patch
 
@@ -552,6 +553,59 @@ class AIProviderTests(unittest.TestCase):
     def test_unknown_provider_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "AI_PROVIDER_UNSUPPORTED"):
             ai_provider.get_provider_config({"AI_PROVIDER": "unknown"})
+
+
+    def test_news_headline_translation_stores_persian_title(self):
+        items = [{"id": "story-1", "title": "Coinbase confirms security incident"}]
+        translated = {
+            "translations": [
+                {"id": "story-1", "title_fa": "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"}
+            ]
+        }
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", return_value=json.dumps(translated, ensure_ascii=False)), \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            count = bot._translate_news_headlines(items)
+
+        self.assertEqual(count, 1)
+        self.assertEqual(
+            items[0]["title_fa"],
+            "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد",
+        )
+
+    def test_market_report_news_section_shows_only_persian_headlines(self):
+        context = {
+            "fresh": True,
+            "items": [
+                {
+                    "title": "Coinbase confirms security incident",
+                    "title_fa": "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد",
+                    "summary": "English RSS excerpt must not be shown",
+                }
+            ],
+        }
+        with patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            message = bot.format_news_context(context, max_items=3)
+
+        self.assertIn("کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد", message)
+        self.assertNotIn("Coinbase confirms", message)
+        self.assertNotIn("English RSS excerpt", message)
+        self.assertEqual(len([line for line in message.splitlines() if line.strip()]), 1)
+
+    def test_market_report_never_falls_back_to_english_headline(self):
+        context = {
+            "fresh": True,
+            "items": [{"title": "Untranslated English headline", "summary": "English summary"}],
+        }
+        with patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            message = bot.format_news_context(context, max_items=3)
+
+        self.assertIn("ترجمهٔ فارسی تیتر خبرها فعلاً در دسترس نیست", message)
+        self.assertNotIn("Untranslated English headline", message)
+        self.assertNotIn("English summary", message)
 
 
 if __name__ == "__main__":
