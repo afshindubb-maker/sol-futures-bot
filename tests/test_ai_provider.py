@@ -78,6 +78,7 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(args[0], "https://www.freeai.com/api/v1/chat/completions")
         self.assertEqual(kwargs["json"]["model"], "auto/chat:free")
         self.assertEqual(kwargs["json"]["max_tokens"], 400)
+        self.assertEqual(kwargs["json"]["stream_options"], {"include_usage": True})
         self.assertEqual(kwargs["json"]["messages"][0]["role"], "system")
         self.assertEqual(kwargs["json"]["messages"][1]["content"], "سلام")
         self.assertEqual(kwargs["timeout"], 10)
@@ -101,11 +102,7 @@ class AIProviderTests(unittest.TestCase):
             complete.call_args.kwargs["timeout"],
             bot.FREEAI_CHAT_TIMEOUT_SECONDS,
         )
-        self.assertEqual(
-            complete.call_args.kwargs["max_output_tokens"],
-            bot.FREEAI_CHAT_MAX_OUTPUT_TOKENS,
-        )
-        self.assertGreater(bot.FREEAI_CHAT_MAX_OUTPUT_TOKENS, bot.AI_MAX_OUTPUT_TOKENS)
+        self.assertIsNone(complete.call_args.kwargs["max_output_tokens"])
 
     @patch("bot.get_provider_config")
     @patch("bot.complete_ai_text", return_value="پاسخ آزمایشی")
@@ -126,10 +123,7 @@ class AIProviderTests(unittest.TestCase):
             complete.call_args.kwargs["timeout"],
             bot.FREEAI_ASSISTANT_TIMEOUT_SECONDS,
         )
-        self.assertEqual(
-            complete.call_args.kwargs["max_output_tokens"],
-            bot.FREEAI_REASONING_MAX_OUTPUT_TOKENS,
-        )
+        self.assertIsNone(complete.call_args.kwargs["max_output_tokens"])
 
     @patch("bot.get_provider_config")
     @patch("bot.complete_ai_text", return_value="پاسخ آزمایشی")
@@ -183,6 +177,32 @@ class AIProviderTests(unittest.TestCase):
         self.assertIn("completion_tokens=2500", diagnostic)
         self.assertIn("request_id=req_test_123", diagnostic)
         response.close.assert_called_once()
+
+    @patch.dict(os.environ, {
+        "AI_PROVIDER": "freeai",
+        "FREEAI_API_KEY": "fai_test_token",
+        "FREEAI_MODEL": "auto/chat:free",
+    }, clear=True)
+    @patch("ai_provider.requests.post")
+    def test_freeai_can_use_provider_default_output_budget(self, post):
+        response = Mock()
+        response.status_code = 200
+        response.iter_lines.return_value = iter([
+            'data: {"choices":[{"delta":{"content":"پاسخ کامل"},"finish_reason":"stop"}]}',
+            "data: [DONE]",
+        ])
+        post.return_value = response
+
+        answer = ai_provider.complete_text(
+            "دستور سیستم",
+            [{"role": "user", "content": "سلام"}],
+            max_output_tokens=None,
+        )
+
+        self.assertEqual(answer, "پاسخ کامل")
+        payload = post.call_args.kwargs["json"]
+        self.assertNotIn("max_tokens", payload)
+        self.assertEqual(payload["stream_options"], {"include_usage": True})
 
     @patch.dict(os.environ, {
         "AI_PROVIDER": "freeai",
