@@ -179,12 +179,22 @@ def _extract_responses_text(payload: Mapping[str, Any]) -> str:
     return "\n".join(fragments).strip()
 
 
-def _extract_streamed_chat_completion_text(response: requests.Response) -> str:
-    """Read FreeAI SSE output, ignoring keepalives and hidden reasoning."""
+def _extract_streamed_chat_completion_text(
+    response: requests.Response,
+    requested_max_tokens: int | None = None,
+) -> str:
+    """Read FreeAI SSE output and retain safe diagnostics for truncated streams."""
     fragments: list[str] = []
     finish_reason = None
     received_done = False
     returned_model = "unknown"
+    usage: dict[str, Any] = {}
+    response_headers = getattr(response, "headers", {}) or {}
+    request_id = (
+        response_headers.get("x-request-id")
+        or response_headers.get("X-Request-ID")
+        or "unknown"
+    )
 
     try:
         # Keep SSE bytes intact here. Requests may guess a non-UTF-8 charset
@@ -232,7 +242,12 @@ def _extract_streamed_chat_completion_text(response: requests.Response) -> str:
 
             model = event.get("model")
             if isinstance(model, str) and model:
-                returned_model = model[:80]
+                returned_model = model[:120]
+
+            # FreeAI may send a final usage-only SSE event after finish_reason.
+            event_usage = event.get("usage")
+            if isinstance(event_usage, dict):
+                usage = event_usage
 
             choices = event.get("choices")
             if not isinstance(choices, list):
@@ -243,8 +258,6 @@ def _extract_streamed_chat_completion_text(response: requests.Response) -> str:
                 reason = choice.get("finish_reason")
                 if reason:
                     finish_reason = str(reason)
-                    if finish_reason == "length":
-                        raise RuntimeError("AI_OUTPUT_TRUNCATED")
 
                 delta = choice.get("delta", {})
                 if not isinstance(delta, dict):
@@ -269,6 +282,31 @@ def _extract_streamed_chat_completion_text(response: requests.Response) -> str:
             response.close()
         except Exception:
             pass
+
+    if finish_reason == "length":
+        completion_details = usage.get("completion_tokens_details")
+        reasoning_tokens = (
+            completion_details.get("reasoning_tokens")
+            if isinstance(completion_details, dict)
+            else "unknown"
+        )
+        logger.warning(
+            "freeai_stream_truncated model=%s finish_reason=%s "
+            "requested_max_tokens=%s prompt_tokens=%s completion_tokens=%s "
+            "total_tokens=%s reasoning_tokens=%s output_chars=%d "
+            "request_id=%s received_done=%s",
+            returned_model,
+            finish_reason,
+            requested_max_tokens if requested_max_tokens is not None else "unknown",
+            usage.get("prompt_tokens", "unknown"),
+            usage.get("completion_tokens", "unknown"),
+            usage.get("total_tokens", "unknown"),
+            reasoning_tokens,
+            sum(len(part) for part in fragments),
+            request_id,
+            received_done,
+        )
+        raise RuntimeError("AI_OUTPUT_TRUNCATED")
 
     if not received_done:
         raise RuntimeError("AI_STREAM_INCOMPLETE")
@@ -355,7 +393,10 @@ def complete_text(
         )
 
     if config["api_format"] == "chat_completions":
-        answer = _extract_streamed_chat_completion_text(response)
+        answer = _extract_streamed_chat_completion_text(
+            response,
+            requested_max_tokens=max_output_tokens,
+        )
     else:
         result = response.json()
         if not isinstance(result, dict):
