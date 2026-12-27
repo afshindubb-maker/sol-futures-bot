@@ -505,6 +505,7 @@ class AIProviderTests(unittest.TestCase):
         ))
         self.assertTrue(bot._is_market_snapshot_question("وضعیت فعلی بازار سول چیست؟"))
         self.assertFalse(bot._is_market_snapshot_question("اندیکاتور RSI چیست؟"))
+        self.assertFalse(bot._is_market_snapshot_question("آخرین اخبار SOL را خلاصه کن."))
 
     def test_persian_quality_guard_detects_mixed_and_foreign_scripts(self):
         from ai_response_quality import inspect_persian_output
