@@ -576,6 +576,42 @@ class AIProviderTests(unittest.TestCase):
             "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد",
         )
 
+    def test_news_headline_translation_accepts_literal_newline_in_json_string(self):
+        items = [{"id": "story-newline", "title": "Coinbase confirms security incident"}]
+        raw = '{"translations":[{"id":"story-newline","title_fa":"کوین‌بیس رخداد امنیتی را\nتأیید کرد"}]}'
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", return_value=raw), \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            count = bot._translate_news_headlines(items)
+
+        self.assertEqual(count, 1)
+        self.assertEqual(items[0]["title_fa"], "کوین‌بیس رخداد امنیتی را تأیید کرد")
+        self.assertNotIn("title_fa_rejected", items[0])
+
+    def test_news_headline_rejected_by_older_validator_is_retried(self):
+        items = [{
+            "id": "story-old-rejection",
+            "title": "Coinbase confirms security incident",
+            "title_fa_rejected": True,
+        }]
+        translated = {
+            "translations": [{
+                "id": "story-old-rejection",
+                "title_fa": "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد",
+            }]
+        }
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", return_value=json.dumps(translated, ensure_ascii=False)), \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            count = bot._translate_news_headlines(items)
+
+        self.assertEqual(count, 1)
+        self.assertIn("title_fa", items[0])
+        self.assertNotIn("title_fa_rejected", items[0])
+        self.assertNotIn("title_fa_rejected_version", items[0])
+
     def test_news_headline_translation_rejects_mixed_language_output(self):
         items = [{"id": "story-mixed", "title": "Coinbase confirms a security incident"}]
         translated = {
