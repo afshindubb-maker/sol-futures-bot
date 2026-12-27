@@ -3878,8 +3878,16 @@ def _call_openai_assistant(chat_id, user_text):
     bot_related = _is_bot_related_question(user_text)
     context_snapshot = _build_ai_context() if bot_related else None
     if bot_related and _is_market_snapshot_question(user_text):
+        answer = format_ai_market_snapshot(context_snapshot)
         logger.info("ai_local_market_summary chat_id=%s source=latest_analysis", chat_id)
-        return format_ai_market_snapshot(context_snapshot)
+        with AI_HISTORY_LOCK:
+            conversation = AI_HISTORY.setdefault(int(chat_id), [])
+            conversation.extend([
+                {"role": "user", "content": user_text},
+                {"role": "assistant", "content": answer},
+            ])
+            AI_HISTORY[int(chat_id)] = conversation[-AI_MAX_HISTORY_MESSAGES:]
+        return answer
 
     config = get_provider_config()
     if not config["api_key"]:
