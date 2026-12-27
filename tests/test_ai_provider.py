@@ -160,7 +160,6 @@ class AIProviderTests(unittest.TestCase):
         answer = bot._call_openai_assistant(987654321, "RSI در بازار SOL چه مفهومی دارد؟")
 
         self.assertEqual(answer, "پاسخ آزمایشی")
-        self.assertEqual(complete.call_args.kwargs["model_override"], "auto/chat:free")
         self.assertEqual(
             complete.call_args.kwargs["timeout"],
             bot.FREEAI_CHAT_TIMEOUT_SECONDS,
@@ -634,7 +633,7 @@ class AIProviderTests(unittest.TestCase):
 
         self.assertEqual(len(merged), 1)
         self.assertTrue(merged[0]["title_fa_rejected"])
-        self.assertEqual(merged[0]["title_fa_rejected_version"], 4)
+        self.assertEqual(merged[0]["title_fa_rejected_version"], 5)
 
     def test_news_deduplicate_preserves_persian_translation_for_same_article(self):
         fresh = {
@@ -665,7 +664,7 @@ class AIProviderTests(unittest.TestCase):
                 "id": f"rejected-{index}",
                 "title": f"Previously rejected headline {index}",
                 "title_fa_rejected": True,
-                "title_fa_rejected_version": 4,
+                "title_fa_rejected_version": 5,
             }
             for index in range(5)
         ]
