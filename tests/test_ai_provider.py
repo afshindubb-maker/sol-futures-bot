@@ -610,6 +610,31 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(items[0]["title_fa_rejected_version"], 4)
         self.assertEqual(items[1]["title_fa"], "ارتقای شبکه سولانا")
 
+    def test_previously_rejected_headlines_do_not_block_later_candidates(self):
+        items = [
+            {
+                "id": f"rejected-{index}",
+                "title": f"Previously rejected headline {index}",
+                "title_fa_rejected": True,
+                "title_fa_rejected_version": 4,
+            }
+            for index in range(5)
+        ]
+        items.append({
+            "id": "new-headline",
+            "title": "Solana network upgrade",
+        })
+
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", return_value="ارتقای شبکه سولانا") as complete, \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            count = bot._translate_news_headlines(items, max_items=1)
+
+        self.assertEqual(count, 1)
+        self.assertEqual(complete.call_count, 1)
+        self.assertEqual(items[-1]["title_fa"], "ارتقای شبکه سولانا")
+
     def test_news_headline_retry_repairs_latin_fragments(self):
         items = [{"id": "story-repair", "title": "Coinbase confirms security incident"}]
         replies = [
