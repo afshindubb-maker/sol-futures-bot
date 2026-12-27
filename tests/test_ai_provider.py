@@ -597,7 +597,48 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(second_count, 0)
         self.assertNotIn("title_fa", items[0])
         self.assertTrue(items[0]["title_fa_rejected"])
+        self.assertEqual(items[0]["title_fa_rejected_version"], bot.NEWS_TRANSLATION_VALIDATION_VERSION)
         self.assertEqual(complete.call_count, 1)
+
+    def test_news_headline_translation_accepts_tab_separated_output(self):
+        items = [{"id": "story-tab", "title": "Coinbase confirms a security incident"}]
+        output = "story-tab\tکوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", return_value=output) as complete, \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            count = bot._translate_news_headlines(items)
+
+        self.assertEqual(count, 1)
+        self.assertEqual(items[0]["title_fa"], "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد")
+        self.assertNotIn("title_fa_rejected", items[0])
+        self.assertIn("Tab", complete.call_args.args[0])
+
+    def test_previous_rejected_headline_is_retried_after_validator_version_change(self):
+        items = [{
+            "id": "story-old-reject",
+            "title": "Coinbase confirms a security incident",
+            "title_fa_rejected": True,
+            "title_fa_rejected_version": 1,
+        }]
+        output = "story-old-reject\tکوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", return_value=output), \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            count = bot._translate_news_headlines(items)
+
+        self.assertEqual(count, 1)
+        self.assertEqual(items[0]["title_fa"], "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد")
+        self.assertNotIn("title_fa_rejected", items[0])
+
+    def test_malformed_json_translation_can_fall_back_to_tab_lines(self):
+        raw = 'not valid json {"id":"story-json","title_fa":"broken\nline"}\nstory-tab\tخبر فارسی کامل'
+        parsed = bot._parse_news_headline_translation_output(
+            raw,
+            {"story-json", "story-tab"},
+        )
+        self.assertEqual(parsed, {"story-tab": "خبر فارسی کامل"})
 
     def test_market_report_hides_mixed_language_cached_headline(self):
         context = {
