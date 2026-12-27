@@ -85,6 +85,66 @@ class AIProviderTests(unittest.TestCase):
         self.assertTrue(kwargs["stream"])
         self.assertTrue(kwargs["json"]["stream"])
 
+    @patch("bot.get_news_context")
+    def test_ai_context_uses_explicit_scores_and_display_precision(self, get_news_context):
+        get_news_context.return_value = {
+            "fresh": True,
+            "bias": "BEARISH",
+            "verified_bias": "BEARISH",
+            "items": [],
+        }
+        previous = bot.LATEST_ANALYSIS
+        try:
+            bot.LATEST_ANALYSIS = {
+                "price": 60.39123456,
+                "direction": "NO TRADE",
+                "technical_direction": "WAIT_VOLUME",
+                "base_direction": "WAIT_VOLUME",
+                "bias": "LONG",
+                "long": 3,
+                "short": 2,
+                "rsi": 56.92597573547927,
+                "volume": False,
+                "volume_ratio": 0.764322,
+                "vwap": 60.123456,
+                "vwap_distance_pct": 0.6075907820225712,
+                "vwap_position": "ABOVE",
+                "adx_5m": 26.6810038,
+                "adx_15m": 32.30593555,
+                "oi_change_sol_pct": -0.13841739383490506,
+                "cvd_net_delta_pct": -6.839214842634413,
+                "signal_confluence": {
+                    "status": "NOT_APPLICABLE",
+                    "direction": "WAIT_VOLUME",
+                    "confluence_index": None,
+                    "supporting_groups": [],
+                    "opposing_groups": [],
+                    "reasons": [],
+                    "note": "این شاخص احتمال برد یا تضمین سود نیست.",
+                },
+            }
+
+            context = bot._build_ai_context()
+            latest = context["latest_analysis"]
+        finally:
+            bot.LATEST_ANALYSIS = previous
+
+        self.assertEqual(latest["long_score"], 3)
+        self.assertEqual(latest["short_score"], 2)
+        self.assertNotIn("long", latest)
+        self.assertNotIn("short", latest)
+        self.assertEqual(latest["price"], 60.3912)
+        self.assertEqual(latest["rsi_5m"], 56.93)
+        self.assertEqual(latest["vwap_distance_pct"], 0.608)
+        self.assertEqual(latest["adx_5m"], 26.68)
+        self.assertEqual(latest["oi_change_sol_pct"], -0.138)
+        self.assertEqual(latest["cvd_net_delta_pct"], -6.839)
+        self.assertFalse(latest["volume_confirmed"])
+        self.assertEqual(latest["signal_confluence"]["status"], "NOT_APPLICABLE")
+        self.assertEqual(latest["signal_confluence"]["reasons"], [])
+        self.assertIn("disclaimer", latest["signal_confluence"])
+        self.assertNotIn("note", latest["signal_confluence"])
+
     @patch("bot.get_provider_config")
     @patch("bot.complete_ai_text", return_value="پاسخ آزمایشی")
     def test_freeai_short_question_uses_fast_chat_route(self, complete, get_config):
@@ -379,6 +439,8 @@ class AIProviderTests(unittest.TestCase):
 
         instructions = complete.call_args.args[0]
         self.assertIn("فقط فارسی معیار", instructions)
+        self.assertIn("long_score و short_score امتیاز تکنیکال", instructions)
+        self.assertIn("disclaimer فقط هشدار عمومی است، نه دلیل NOT_APPLICABLE", instructions)
         self.assertIn("مقادیر فیلدهایی که به _pct ختم می‌شوند", instructions)
         self.assertIn("مقدار -0.047 نباید به -0.47 تبدیل شود", instructions)
         self.assertIn("اختلاف آن‌ها به‌تنهایی نشانه تقویت یا تضعیف روند", instructions)

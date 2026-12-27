@@ -3671,18 +3671,74 @@ def _build_ai_context():
     news_context = get_news_context()
     safe_analysis = None
     if analysis:
-        safe_keys = (
-            "price", "direction", "technical_direction", "bias", "long", "short",
-            "rsi", "volume", "vwap", "vwap_distance_pct", "vwap_position",
-            "adx_5m", "adx_15m", "oi_change_sol_pct", "oi_change_usd_pct",
-            "oi_interval_bias", "cvd_net_delta_pct", "cvd_direction",
-            "long_confirmation", "short_confirmation", "news_bias",
-            "news_alignment", "news_alignment_label", "news_verified_bias",
-            "news_highest_severity", "news_block_entry", "news_block_reason",
-            "btc_context", "leverage_plan", "base_direction",
-            "signal_confluence", "confluence_block_entry",
-        )
-        safe_analysis = {key: analysis.get(key) for key in safe_keys if key in analysis}
+        def rounded_metric(key, digits):
+            value = analysis.get(key)
+            if value is None:
+                return None
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return round(number, digits) if math.isfinite(number) else None
+
+        def integer_score(key):
+            value = analysis.get(key)
+            if value is None:
+                return None
+            try:
+                return int(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+
+        raw_confluence = analysis.get("signal_confluence")
+        confluence = None
+        if isinstance(raw_confluence, dict):
+            confluence = {
+                "status": raw_confluence.get("status"),
+                "direction": raw_confluence.get("direction"),
+                "index": rounded_metric_from_value(
+                    raw_confluence.get("confluence_index"), 1
+                ),
+                "supporting_groups": raw_confluence.get("supporting_groups", []),
+                "opposing_groups": raw_confluence.get("opposing_groups", []),
+                "reasons": raw_confluence.get("reasons", []),
+                # This is a general disclaimer, not the reason for the status.
+                "disclaimer": raw_confluence.get("note"),
+            }
+
+        safe_analysis = {
+            "price": rounded_metric("price", 4),
+            "final_direction": analysis.get("direction"),
+            "technical_direction": analysis.get("technical_direction"),
+            "base_direction": analysis.get("base_direction"),
+            "market_bias": analysis.get("bias"),
+            "long_score": integer_score("long"),
+            "short_score": integer_score("short"),
+            "rsi_5m": rounded_metric("rsi", 2),
+            "volume_confirmed": analysis.get("volume"),
+            "volume_ratio_5m": rounded_metric("volume_ratio", 2),
+            "vwap": rounded_metric("vwap", 4),
+            "vwap_distance_pct": rounded_metric("vwap_distance_pct", 3),
+            "vwap_position": analysis.get("vwap_position"),
+            "adx_5m": rounded_metric("adx_5m", 2),
+            "adx_15m": rounded_metric("adx_15m", 2),
+            "oi_change_sol_pct": rounded_metric("oi_change_sol_pct", 3),
+            "oi_change_usd_pct": rounded_metric("oi_change_usd_pct", 3),
+            "oi_interval_bias": analysis.get("oi_interval_bias"),
+            "cvd_net_delta_pct": rounded_metric("cvd_net_delta_pct", 3),
+            "cvd_direction": analysis.get("cvd_direction"),
+            "long_confirmation": analysis.get("long_confirmation"),
+            "short_confirmation": analysis.get("short_confirmation"),
+            "news_bias": analysis.get("news_bias"),
+            "news_verified_bias": analysis.get("news_verified_bias"),
+            "news_highest_severity": analysis.get("news_highest_severity"),
+            "news_block_entry": analysis.get("news_block_entry"),
+            "news_block_reason": analysis.get("news_block_reason"),
+            "btc_context": analysis.get("btc_context"),
+            "leverage_plan": analysis.get("leverage_plan"),
+            "signal_confluence": confluence,
+            "confluence_block_entry": analysis.get("confluence_block_entry"),
+        }
     compact_news = [
         {
             "title": item.get("title"),
@@ -3704,6 +3760,17 @@ def _build_ai_context():
         "verified_news_bias": news_context.get("verified_bias"),
         "news_items": compact_news,
     }
+
+
+def rounded_metric_from_value(value, digits):
+    """Round a finite numeric value for compact AI display context."""
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return round(number, digits) if math.isfinite(number) else None
 
 
 def _openai_response_text(payload):
@@ -3800,8 +3867,12 @@ def _call_openai_assistant(chat_id, user_text):
         "اگر پرسش درباره ربات SOL یا بازار رمزارز است، از زمینهٔ فعلی ربات که در ورودی آمده استفاده کن. "
         "در پرسش‌های مربوط به وضعیت ربات، JSON مربوط به latest_analysis و news_items مرجع اصلی داده‌هاست؛ "
         "تاریخچه گفت‌وگو فقط برای فهم ادامه مکالمه است و در صورت تعارض، داده فعلی JSON بر تاریخچه مقدم است. "
-        "اعداد، درصدها، قیمت‌ها، علامت مثبت و منفی و تعداد رقم‌های اعشار را دقیقاً مطابق JSON حفظ کن؛ "
-        "هیچ عددی را حدس نزن، دوباره محاسبه نکن، گرد نکن، صفر اضافه یا حذف نکن و محل ممیز را تغییر نده. "
+        "در latest_analysis، فیلدهای long_score و short_score امتیاز تکنیکال لانگ و شورت هستند، نه تعداد معاملات یا تعداد سیگنال‌های ثبت‌شده؛ "
+        "هرگز آن‌ها را به‌عنوان شمارش معاملات گزارش نکن و نام آن‌ها را به واژه دیگری مثل length تبدیل نکن. "
+        "final_direction وضعیت نهایی ربات است؛ technical_direction و base_direction زمینه تکنیکال را نشان می‌دهند و این سه را با هم اشتباه نگیر. "
+        "volume_confirmed فقط وضعیت تأیید حجم است؛ از روی آن به‌تنهایی جهت ورود نساز. "
+        "در signal_confluence، مقدار status وضعیت هم‌گرایی است؛ reasons دلایل وضعیت‌اند و disclaimer فقط هشدار عمومی است، نه دلیل NOT_APPLICABLE. "
+        "اعداد latest_analysis از قبل برای نمایش قالب‌بندی شده‌اند؛ دقیقاً همان مقدار را نگه دار و رقم اعشار اضافه نکن. "
         "برای نمونه، مقدار -0.047 نباید به -0.47 تبدیل شود. "
         "مقادیر فیلدهایی که به _pct ختم می‌شوند از قبل بر حسب درصد ثبت شده‌اند؛ آن‌ها را دوباره در 100 ضرب نکن. "
         "اگر مقدار فیلدی خالی، null یا غایب است، آن را ناموجود اعلام کن و مقدار جایگزین نساز. "
