@@ -3008,10 +3008,13 @@ def _translate_news_headlines(items, max_items=5):
         if isinstance(item, dict)
         and _news_is_displayable(item)
         and _news_clean_text(item.get("title", ""), 220)
-        and not _news_clean_text(item.get("title_fa", ""), 220)
     ]
     candidates.sort(key=_news_display_rank, reverse=True)
     candidates = candidates[:max(0, min(8, int(max_items)))]
+    candidates = [
+        item for item in candidates
+        if not _news_clean_text(item.get("title_fa", ""), 220)
+    ]
     if not candidates:
         return 0
 
