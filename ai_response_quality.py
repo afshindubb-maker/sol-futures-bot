@@ -9,8 +9,8 @@ import unicodedata
 
 
 _TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.'-]*")
-_URL_RE = re.compile(r"https?://\\S+", re.IGNORECASE)
-_PERSIAN_RE = re.compile(r"[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF]")
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_PERSIAN_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]")
 _KNOWN_LATIN = {
     "sol", "solana", "btc", "bitcoin", "usdt", "rsi", "ema", "macd",
     "vwap", "adx", "dmi", "oi", "cvd", "ict", "smc", "lit", "nds",
@@ -208,7 +208,7 @@ def format_ai_market_snapshot(context):
         lines.append(
             "ADX: "
             f"۵ دقیقه {adx_5m if adx_5m is not None else 'ناموجود'}، "
-            f۱۵ دقیقه {adx_15m if adx_15m is not None else 'ناموجود'}"
+            f"۱۵ دقیقه {adx_15m if adx_15m is not None else 'ناموجود'}"
         )
 
     vwap = _number(analysis.get("vwap"), 4)
@@ -239,14 +239,16 @@ def format_ai_market_snapshot(context):
         lines.append(f"تغییر OI سول: {oi_change}٪")
     if analysis.get("oi_interval_bias") is not None:
         lines.append(
-            fجهت بازه‌ای OI: {_enum(analysis.get('oi_interval_bias'), _OI_LABELS)}"
+            f"جهت بازه‌ای OI: {_enum(analysis.get('oi_interval_bias'), _OI_LABELS)}"
         )
 
     cvd_change = _number(analysis.get("cvd_net_delta_pct"), 3)
     if cvd_change is not None:
         lines.append(f"تغییر خالص CVD: {cvd_change}٪")
     if analysis.get("cvd_direction") is not None:
-        lines.append(fجهت CVD: {_enum(analysis.get('cvd_direction'), _CVD_LABELS)}")
+        lines.append(
+            f"جهت CVD: {_enum(analysis.get('cvd_direction'), _CVD_LABELS)}"
+        )
 
     if context.get("news_bias") is not None:
         lines.append(f"تمایل کلی خبرها: {_enum(context.get('news_bias'), _BIAS_LABELS)}")
