@@ -563,11 +563,12 @@ class AIProviderTests(unittest.TestCase):
             ]
         }
         with patch("bot.is_ai_configured", return_value=True), \
-             patch("bot.complete_ai_text", return_value=json.dumps(translated, ensure_ascii=False)), \
+             patch("bot.complete_ai_text", return_value=json.dumps(translated, ensure_ascii=False)) as complete, \
              patch("bot._news_is_displayable", return_value=True), \
              patch("bot._news_display_rank", return_value=1):
             count = bot._translate_news_headlines(items)
 
+        self.assertEqual(complete.call_args.kwargs["model_override"], "auto/chat:free")
         self.assertEqual(count, 1)
         self.assertEqual(
             items[0]["title_fa"],
