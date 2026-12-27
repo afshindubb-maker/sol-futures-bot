@@ -238,10 +238,28 @@ def format_ai_market_snapshot(context):
 
     oi_change = _number(analysis.get("oi_change_sol_pct"), 3)
     if oi_change is not None:
-        lines.append(f"تغییر OI سول: {oi_change}٪")
-    if analysis.get("oi_interval_bias") is not None:
+        lines.append(f"تغییر خالص OI سول در کل بازه: {oi_change}٪")
+    oi_bias = analysis.get("oi_interval_bias")
+    oi_rising = _score(analysis.get("oi_rising_intervals"))
+    oi_falling = _score(analysis.get("oi_falling_intervals"))
+    if oi_bias is not None:
         lines.append(
-            f"جهت بازه‌ای OI: {_enum(analysis.get('oi_interval_bias'), _OI_LABELS)}"
+            f"جهت غالب بازه‌های OI: {_enum(oi_bias, _OI_LABELS)}"
+        )
+    if oi_rising is not None and oi_falling is not None:
+        lines.append(
+            f"تعداد بازه‌های افزایشی/کاهشی OI: {oi_rising} / {oi_falling}"
+        )
+    if (
+        oi_change is not None
+        and oi_bias == "MORE_FALLING"
+        and oi_rising is not None
+        and oi_falling is not None
+        and oi_falling > oi_rising
+    ):
+        lines.append(
+            "توضیح OI: تغییر خالص ابتدا تا انتهای کل بازه مثبت است، "
+            "اما تعداد بازه‌های کاهشی بیشتر بوده؛ این دو سنجه متفاوت‌اند و تناقض ندارند."
         )
 
     cvd_change = _number(analysis.get("cvd_net_delta_pct"), 3)
@@ -250,6 +268,12 @@ def format_ai_market_snapshot(context):
     if analysis.get("cvd_direction") is not None:
         lines.append(
             f"جهت CVD: {_enum(analysis.get('cvd_direction'), _CVD_LABELS)}"
+        )
+    cvd_positive = _score(analysis.get("cvd_positive_intervals"))
+    cvd_negative = _score(analysis.get("cvd_negative_intervals"))
+    if cvd_positive is not None and cvd_negative is not None:
+        lines.append(
+            f"تعداد بازه‌های مثبت/منفی CVD: {cvd_positive} / {cvd_negative}"
         )
 
     if context.get("news_bias") is not None:
@@ -266,23 +290,86 @@ def format_ai_market_snapshot(context):
         )
 
     lines.append("")
-    lines.append("فیلترهای ورود تأییدنشده:")
-    unconfirmed = []
-    for key, label in (
-        ("volume_confirmed", "تأیید حجم انجام نشده است."),
-        ("long_confirmation", "تأیید ورود لانگ انجام نشده است."),
-        ("short_confirmation", "تأیید ورود شورت انجام نشده است."),
-    ):
-        if analysis.get(key) is False:
-            unconfirmed.append(label)
-    if unconfirmed:
-        lines.extend(f"• {item}" for item in unconfirmed)
-    elif any(key in analysis for key in (
-        "volume_confirmed", "long_confirmation", "short_confirmation"
-    )):
-        lines.append("در فیلترهای موجود، وضعیت تأییدنشده‌ای ثبت نشده است.")
+    lines.append("فیلترها و تأییدیه‌های بررسی‌شده:")
+    filter_lines = []
+
+    long_score = _score(analysis.get("long_score"))
+    short_score = _score(analysis.get("short_score"))
+    min_score = _score(analysis.get("min_directional_score"))
+    try:
+        max_score_raw = max(
+            int(analysis.get("long_score")),
+            int(analysis.get("short_score")),
+        )
+    except (TypeError, ValueError, OverflowError):
+        max_score_raw = None
+    if min_score is not None and max_score_raw is not None and max_score_raw < int(analysis["min_directional_score"]):
+        filter_lines.append(
+            f"حد امتیاز لازم برای تشکیل جهت معاملاتی {min_score} از ۵ است؛ "
+            f"بیشترین امتیاز فعلی { _fa_digits(max_score_raw) } است، پس هنوز نامزد لانگ یا شورت شکل نگرفته."
+        )
+
+    if analysis.get("volume_confirmed") is False:
+        filter_lines.append("تأیید حجم انجام نشده است.")
+    elif analysis.get("volume_confirmed") is True:
+        filter_lines.append("تأیید حجم انجام شده است.")
+
+    for timeframe, label in (("5m", "پنج‌دقیقه"), ("15m", "پانزده‌دقیقه")):
+        status_key = f"trend_strength_{timeframe}_ok"
+        adx = _number(analysis.get(f"adx_{timeframe}"), 2)
+        minimum = _number(analysis.get(f"min_adx_{timeframe}"), 2)
+        if analysis.get(status_key) is False:
+            filter_lines.append(
+                f"قدرت روند در تایم‌فریم {label} تأیید نشده است "
+                f"(ADX {adx if adx is not None else 'ناموجود'}؛ حداقل لازم {minimum if minimum is not None else 'ناموجود'})."
+            )
+        elif analysis.get(status_key) is True:
+            filter_lines.append(f"قدرت روند در تایم‌فریم {label} تأیید شده است.")
+
+    for side, fa_label in (("long", "لانگ"), ("short", "شورت")):
+        for timeframe, fa_timeframe in (("5m", "پنج‌دقیقه"), ("15m", "پانزده‌دقیقه")):
+            key = f"{side}_dmi_{timeframe}_ok"
+            if analysis.get(key) is False:
+                filter_lines.append(
+                    f"تأیید جهت DMI برای {fa_label} در تایم‌فریم {fa_timeframe} انجام نشده است."
+                )
+            elif analysis.get(key) is True:
+                filter_lines.append(
+                    f"تأیید جهت DMI برای {fa_label} در تایم‌فریم {fa_timeframe} انجام شده است."
+                )
+
+    if analysis.get("confirmation_available") is False:
+        filter_lines.append("دادهٔ تأیید ترکیبی OI/CVD در دسترس نیست.")
+    elif analysis.get("confirmation_available") is True:
+        for side, fa_label in (("long", "لانگ"), ("short", "شورت")):
+            oi_ok = analysis.get(f"{side}_oi_ok")
+            cvd_ok = analysis.get(f"{side}_cvd_ok")
+            combined_ok = analysis.get(f"{side}_confirmation")
+            if combined_ok is False:
+                reasons = []
+                if oi_ok is False:
+                    reasons.append("OI")
+                if cvd_ok is False:
+                    reasons.append("CVD")
+                if reasons:
+                    reason_text = " و ".join(reasons)
+                    filter_lines.append(
+                        f"تأیید ترکیبی OI/CVD برای {fa_label} کامل نیست؛ "
+                        f"بخش تأییدنشده: {reason_text}."
+                    )
+                else:
+                    filter_lines.append(
+                        f"تأیید ترکیبی OI/CVD برای {fa_label} کامل نیست."
+                    )
+            elif combined_ok is True:
+                filter_lines.append(
+                    f"تأیید ترکیبی OI/CVD برای {fa_label} انجام شده است."
+                )
+
+    if filter_lines:
+        lines.extend(f"• {item}" for item in filter_lines)
     else:
-        lines.append("اطلاعات کافی برای تعیین فیلترهای تأییدنشده وجود ندارد.")
+        lines.append("در فیلترهای موجود، مورد تأییدنشده‌ای ثبت نشده است.")
 
     lines.append("")
     lines.append("وضعیت موانع ورود:")
@@ -290,9 +377,12 @@ def format_ai_market_snapshot(context):
     if "news_block_entry" in analysis:
         blocker_fields_present = True
         if analysis.get("news_block_entry") is True:
-            lines.append("• فیلتر خبر مانع ورود را فعال کرده است.")
+            lines.append("• مانع خبری برای جهت تکنیکال فعلی فعال شده است.")
         elif analysis.get("news_block_entry") is False:
-            lines.append("• فیلتر خبر مانع ورود نیست.")
+            lines.append(
+                "• مانع خبری در مسیر ورود فعلی فعال نشده است؛ "
+                "این به معنی خنثی بودن احساس کلی خبرها نیست."
+            )
     if "confluence_block_entry" in analysis:
         blocker_fields_present = True
         if analysis.get("confluence_block_entry") is True:
