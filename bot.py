@@ -3854,7 +3854,10 @@ def _is_market_snapshot_question(user_text):
     """Detect requests for the bot's current/last snapshot and entry-filter status."""
     text = str(user_text or "").lower().replace("ي", "ی").replace("ك", "ک")
     snapshot_request = re.search(
-        r"آخرین|اخیر|فعلی|لحظه.?ای|خلاصه|جمع.?بندی|وضعیت\s+(?:فعلی|آخرین)|"
+        r"(?:آخرین|اخیر|فعلی|لحظه.?ای)\s*(?:تحلیل|وضعیت|قیمت|بازار|ربات)|"
+        r"(?:تحلیل|وضعیت|قیمت|بازار).{0,20}(?:فعلی|آخرین|اخیر|لحظه)|"
+        r"وضعیت\s+(?:فعلی|آخرین)|"
+        r"(?:خلاصه|جمع.?بندی).{0,35}(?:تحلیل|وضعیت|بازار|سول|sol)|"
         r"last\s+(?:analysis|market)|current\s+(?:market|status)|summari[sz]e",
         text,
     )
