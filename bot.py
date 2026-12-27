@@ -65,6 +65,7 @@ from ai_provider import (
     get_provider_config,
     is_configured as is_ai_configured,
 )
+from ai_response_quality import format_ai_market_snapshot, inspect_persian_output
 from news_digest import (
     build_news_ai_payload,
     format_news_report,
@@ -3848,13 +3849,38 @@ def _ai_requires_deep_reasoning(user_text):
     return bool(re.search(advanced_pattern, text, flags=re.IGNORECASE))
 
 
+
+def _is_market_snapshot_question(user_text):
+    """Detect requests for the bot's current/last snapshot and entry-filter status."""
+    text = str(user_text or "").lower().replace("ي", "ی").replace("ك", "ک")
+    snapshot_request = re.search(
+        r"آخرین|اخیر|فعلی|لحظه.?ای|خلاصه|جمع.?بندی|وضعیت\s+(?:فعلی|آخرین)|"
+        r"last\s+(?:analysis|market)|current\s+(?:market|status)|summari[sz]e",
+        text,
+    )
+    filter_request = re.search(
+        r"(?:فیلتر|شرط).{0,28}(?:ورود|تأیید|تایید)|"
+        r"(?:تأیید|تایید).{0,24}(?:لانگ|شورت|ورود)|"
+        r"(?:unconfirmed|entry\s+filters|entry\s+confirmation)",
+        text,
+    )
+    return bool(snapshot_request or filter_request)
+
+
+def _contains_persian_text(value):
+    return bool(re.search(r"[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF]", str(value or "")))
+
+
 def _call_openai_assistant(chat_id, user_text):
+    bot_related = _is_bot_related_question(user_text)
+    context_snapshot = _build_ai_context() if bot_related else None
+    if bot_related and _is_market_snapshot_question(user_text):
+        logger.info("ai_local_market_summary chat_id=%s source=latest_analysis", chat_id)
+        return format_ai_market_snapshot(context_snapshot)
+
     config = get_provider_config()
     if not config["api_key"]:
         raise RuntimeError("AI_API_KEY_MISSING")
-
-    bot_related = _is_bot_related_question(user_text)
-    context_snapshot = _build_ai_context() if bot_related else None
     wants_web_search = _user_requests_web_search(user_text)
     instructions = (
         "تو یک دستیار هوشمند عمومی هستی و محدود به SOL یا رمزارز نیستی؛ هر پرسش مجاز را مستقیم و دقیق پاسخ بده. "
@@ -3970,6 +3996,19 @@ def _call_openai_assistant(chat_id, user_text):
         raise
 
     answer = _ai_format_source_links(answer)
+    if bot_related and _contains_persian_text(user_text) and not wants_web_search:
+        quality = inspect_persian_output(answer)
+        if quality["is_corrupted"]:
+            logger.warning(
+                "ai_persian_quality_guard_triggered foreign_script=%s unexpected_tokens=%s",
+                quality["foreign_script"],
+                quality["unexpected_tokens"][:8],
+            )
+            answer = (
+                "پاسخ مدل در این نوبت از نظر زبان فارسی قابل اتکا نبود؛ "
+                "برای جلوگیری از نمایش عبارت‌های آمیخته یا مبهم، متن آن نمایش داده نشد. "
+                "پرسش را با عبارت کوتاه‌تر و مشخص‌تر دوباره مطرح کن."
+            )
     logger.info(
         "ai_request_completed chat_id=%s provider=%s web_search=%s elapsed_ms=%d output_chars=%d",
         chat_id,
@@ -4100,7 +4139,9 @@ async def ai_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("لطفاً بین پرسش‌ها دو ثانیه فاصله بگذار.", reply_markup=MAIN_MENU)
         return
     AI_LAST_REQUEST_AT[chat_id] = now
-    if not is_ai_configured():
+    if not is_ai_configured() and not (
+        _is_bot_related_question(text) and _is_market_snapshot_question(text)
+    ):
         await update.message.reply_text(
             _ai_status_line() + "\nکلید را فقط در Environment سرویس Weblines وارد کن، نه در چت.",
             reply_markup=MAIN_MENU,
