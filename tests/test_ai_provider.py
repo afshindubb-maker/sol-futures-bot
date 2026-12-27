@@ -602,7 +602,7 @@ class AIProviderTests(unittest.TestCase):
 
     def test_news_headline_translation_accepts_tab_separated_output(self):
         items = [{"id": "story-tab", "title": "Coinbase confirms a security incident"}]
-        output = "story-tab\\tکوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"
+        output = "story-tab\tکوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"
         with patch("bot.is_ai_configured", return_value=True), \
              patch("bot.complete_ai_text", return_value=output) as complete, \
              patch("bot._news_is_displayable", return_value=True), \
@@ -621,7 +621,7 @@ class AIProviderTests(unittest.TestCase):
             "title_fa_rejected": True,
             "title_fa_rejected_version": 1,
         }]
-        output = "story-old-reject\\tکوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"
+        output = "story-old-reject\tکوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"
         with patch("bot.is_ai_configured", return_value=True), \
              patch("bot.complete_ai_text", return_value=output), \
              patch("bot._news_is_displayable", return_value=True), \
@@ -633,7 +633,7 @@ class AIProviderTests(unittest.TestCase):
         self.assertNotIn("title_fa_rejected", items[0])
 
     def test_malformed_json_translation_can_fall_back_to_tab_lines(self):
-        raw = 'not valid json {"id":"story-json","title_fa":"broken\\nline"}\\nstory-tab\\tخبر فارسی کامل'
+        raw = 'not valid json {"id":"story-json","title_fa":"broken\nline"}\nstory-tab\tخبر فارسی کامل'
         parsed = bot._parse_news_headline_translation_output(
             raw,
             {"story-json", "story-tab"},
