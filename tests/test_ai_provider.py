@@ -313,6 +313,26 @@ class AIProviderTests(unittest.TestCase):
         self.assertTrue(bot._ai_requires_deep_reasoning("یک تحلیل جامع و چندعاملی SOL بده"))
         self.assertTrue(bot._ai_requires_deep_reasoning("Explain the order flow and market structure"))
 
+    @patch("bot.get_provider_config")
+    @patch("bot.complete_ai_text", return_value="پاسخ آزمایشی")
+    def test_assistant_prompt_enforces_persian_numeric_and_news_grounding(self, complete, get_config):
+        get_config.return_value = {
+            "provider": "freeai",
+            "api_key": "test-token",
+            "model": "auto/reasoning:free",
+        }
+
+        bot._call_openai_assistant(987654329, "وضعیت فعلی SOL و فیلتر تأییدنشده چیست؟")
+
+        instructions = complete.call_args.args[0]
+        self.assertIn("فقط فارسی معیار", instructions)
+        self.assertIn("مقادیر فیلدهایی که به _pct ختم می‌شوند", instructions)
+        self.assertIn("مقدار -0.047 نباید به -0.47 تبدیل شود", instructions)
+        self.assertIn("اختلاف آن‌ها به‌تنهایی نشانه تقویت یا تضعیف روند", instructions)
+        self.assertIn("news_bias را از verified_news_bias جدا نگه دار", instructions)
+        self.assertIn("WAIT_VOLUME یعنی شرط حجم هنوز تأیید نشده است", instructions)
+        self.assertIn("اگر شواهد کافی نیست", instructions)
+
     def test_unknown_provider_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "AI_PROVIDER_UNSUPPORTED"):
             ai_provider.get_provider_config({"AI_PROVIDER": "unknown"})
