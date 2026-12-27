@@ -576,6 +576,50 @@ class AIProviderTests(unittest.TestCase):
             "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد",
         )
 
+    def test_news_headline_translation_rejects_mixed_language_output(self):
+        items = [{"id": "story-mixed", "title": "Coinbase confirms a security incident"}]
+        translated = {
+            "translations": [
+                {
+                    "id": "story-mixed",
+                    "title_fa": "کوین‌بیس مورد حمله قرار گرفت - Yahoo_fn",
+                }
+            ]
+        }
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", return_value=json.dumps(translated, ensure_ascii=False)) as complete, \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            count = bot._translate_news_headlines(items)
+            second_count = bot._translate_news_headlines(items)
+
+        self.assertEqual(count, 0)
+        self.assertEqual(second_count, 0)
+        self.assertNotIn("title_fa", items[0])
+        self.assertTrue(items[0]["title_fa_rejected"])
+        self.assertEqual(complete.call_count, 1)
+
+    def test_market_report_hides_mixed_language_cached_headline(self):
+        context = {
+            "fresh": True,
+            "items": [{
+                "title": "Coinbase confirms a security incident",
+                "title_fa": "کوین‌بیس مورد حمله قرار گرفت - Yahoo_fn",
+            }],
+        }
+        with patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            message = bot.format_news_context(context, max_items=3)
+
+        self.assertIn("ترجمهٔ فارسی تیتر خبرها فعلاً در دسترس نیست", message)
+        self.assertNotIn("Yahoo_fn", message)
+        self.assertNotIn("کوین‌بیس مورد حمله قرار گرفت", message)
+
+    def test_persian_headline_validator_allows_only_asset_tickers_in_latin(self):
+        self.assertTrue(bot._news_is_valid_persian_headline("افزایش قیمت SOL در بازار رمزارز"))
+        self.assertFalse(bot._news_is_valid_persian_headline("کوین‌بیس مورد حمله قرار گرفت - Yahoo_fn"))
+        self.assertFalse(bot._news_is_valid_persian_headline("هکرها فایل‌های kernelstwo را سرقت کردند"))
+
     def test_market_report_news_section_shows_only_persian_headlines(self):
         context = {
             "fresh": True,
