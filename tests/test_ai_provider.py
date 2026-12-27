@@ -154,7 +154,7 @@ class AIProviderTests(unittest.TestCase):
             "model": "auto/reasoning:free",
         }
 
-        answer = bot._call_openai_assistant(987654321, "وضعیت فعلی SOL برای ورود چیست؟")
+        answer = bot._call_openai_assistant(987654321, "RSI در بازار SOL چه مفهومی دارد؟")
 
         self.assertEqual(answer, "پاسخ آزمایشی")
         self.assertEqual(complete.call_args.kwargs["model_override"], "auto/chat:free")
@@ -435,7 +435,7 @@ class AIProviderTests(unittest.TestCase):
             "model": "auto/reasoning:free",
         }
 
-        bot._call_openai_assistant(987654329, "وضعیت فعلی SOL و فیلتر تأییدنشده چیست؟")
+        bot._call_openai_assistant(987654329, "لطفاً نقش RSI در تحلیل SOL را توضیح بده.")
 
         instructions = complete.call_args.args[0]
         self.assertIn("فقط فارسی معیار", instructions)
