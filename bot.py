@@ -2742,6 +2742,33 @@ def _news_deduplicate(items):
             item["publisher_names"] = [item.get("source_name", "")] if item.get("source_name") else []
             unique.append(item)
         else:
+            # Fresh RSS copies do not carry the translation metadata saved on
+            # the cached copy. Preserve that state only for the exact same
+            # article ID, so rejected titles are not sent to the model again
+            # on every refresh and accepted Persian titles are not lost.
+            if str(item.get("id") or "") == str(match.get("id") or ""):
+                cached_title_fa = item.get("title_fa", "")
+                if _news_is_valid_persian_headline(cached_title_fa):
+                    if not _news_is_valid_persian_headline(match.get("title_fa", "")):
+                        match["title_fa"] = cached_title_fa
+                        match.pop("title_fa_rejected", None)
+                        match.pop("title_fa_rejected_version", None)
+                elif item.get("title_fa_rejected"):
+                    try:
+                        cached_version = int(item.get("title_fa_rejected_version", 0) or 0)
+                    except (TypeError, ValueError, OverflowError):
+                        cached_version = 0
+                    try:
+                        match_version = int(match.get("title_fa_rejected_version", 0) or 0)
+                    except (TypeError, ValueError, OverflowError):
+                        match_version = 0
+                    if (
+                        not _news_is_valid_persian_headline(match.get("title_fa", ""))
+                        and cached_version > match_version
+                    ):
+                        match["title_fa_rejected"] = True
+                        match["title_fa_rejected_version"] = cached_version
+
             if item.get("source_domain") and item["source_domain"] not in match["publisher_domains"]:
                 match["publisher_domains"].append(item["source_domain"])
             if item.get("source_name") and item["source_name"] not in match["publisher_names"]:

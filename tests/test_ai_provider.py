@@ -610,6 +610,53 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(items[0]["title_fa_rejected_version"], 4)
         self.assertEqual(items[1]["title_fa"], "ارتقای شبکه سولانا")
 
+    def test_news_deduplicate_preserves_rejected_state_for_same_article(self):
+        fresh = {
+            "id": "same-story",
+            "title": "Solana network outage reported",
+            "entity": "SOLANA",
+            "category": "NETWORK",
+            "published_ts": 1000,
+            "source_domain": "publisher.example",
+            "source_name": "Publisher",
+            "source_trust": "PUBLISHER",
+        }
+        cached = {
+            **fresh,
+            "title_fa_rejected": True,
+            "title_fa_rejected_version": 4,
+        }
+
+        with patch("bot._news_domain_matches", return_value=False):
+            merged = bot._news_deduplicate([fresh, cached])
+
+        self.assertEqual(len(merged), 1)
+        self.assertTrue(merged[0]["title_fa_rejected"])
+        self.assertEqual(merged[0]["title_fa_rejected_version"], 4)
+
+    def test_news_deduplicate_preserves_persian_translation_for_same_article(self):
+        fresh = {
+            "id": "same-story",
+            "title": "Solana network upgrade completed",
+            "entity": "SOLANA",
+            "category": "NETWORK",
+            "published_ts": 1000,
+            "source_domain": "publisher.example",
+            "source_name": "Publisher",
+            "source_trust": "PUBLISHER",
+        }
+        cached = {
+            **fresh,
+            "title_fa": "ارتقای شبکه سولانا تکمیل شد",
+        }
+
+        with patch("bot._news_domain_matches", return_value=False):
+            merged = bot._news_deduplicate([fresh, cached])
+
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["title_fa"], "ارتقای شبکه سولانا تکمیل شد")
+        self.assertNotIn("title_fa_rejected", merged[0])
+
     def test_previously_rejected_headlines_do_not_block_later_candidates(self):
         items = [
             {
