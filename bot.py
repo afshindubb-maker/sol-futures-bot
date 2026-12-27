@@ -2468,19 +2468,34 @@ def _news_clean_text(value, limit=1200):
 
 # Only standard crypto asset tickers may remain in Latin script in a Persian
 # headline. Company names, publisher labels, and RSS metadata must be Persian.
+NEWS_HEADLINE_VALIDATION_VERSION = 2
+
+
 NEWS_ALLOWED_HEADLINE_TICKERS = {
     "SOL", "BTC", "ETH", "BNB", "XRP", "ADA", "DOGE", "TON",
     "TRX", "DOT", "LTC", "AVAX", "LINK", "USDT", "USDC",
 }
 
 
-def _news_is_valid_persian_headline(value):
-    """Reject mixed-language or contaminated titles instead of displaying them."""
+def _news_persian_headline_rejection(value):
+    """Return a safe rejection reason and offending Latin fragments, if any."""
     title = _news_clean_text(value, 220)
     if not title or not re.search(r"[\u0600-\u06FF]", title):
-        return False
+        return "missing_persian_script", []
     latin_tokens = re.findall(r"[A-Za-z\u00C0-\u024F][A-Za-z0-9_\-\u00C0-\u024F]*", title)
-    return all(token.upper() in NEWS_ALLOWED_HEADLINE_TICKERS for token in latin_tokens)
+    invalid_tokens = [
+        token for token in latin_tokens
+        if token.upper() not in NEWS_ALLOWED_HEADLINE_TICKERS
+    ]
+    if invalid_tokens:
+        return "latin_fragments", invalid_tokens[:8]
+    return "", []
+
+
+def _news_is_valid_persian_headline(value):
+    """Reject mixed-language or contaminated titles instead of displaying them."""
+    reason, _ = _news_persian_headline_rejection(value)
+    return not reason
 
 
 def _news_parse_datetime(value):
@@ -3029,7 +3044,7 @@ def _translate_news_headlines(items, max_items=5):
     candidates = candidates[:max(0, min(8, int(max_items)))]
     candidates = [
         item for item in candidates
-        if not item.get("title_fa_rejected")
+        if item.get("title_fa_rejected_version") != NEWS_HEADLINE_VALIDATION_VERSION
         and not _news_is_valid_persian_headline(item.get("title_fa", ""))
     ]
     if not candidates:
@@ -3072,19 +3087,27 @@ def _translate_news_headlines(items, max_items=5):
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
         raise ValueError("NEWS_TRANSLATION_INVALID_JSON")
-    payload = json.loads(text[start:end + 1])
+    # Some free chat models emit literal newlines inside JSON string values.
+    # strict=False accepts those control chars; headline cleaning normalizes whitespace.
+    payload = json.loads(text[start:end + 1], strict=False)
     translations = payload.get("translations") if isinstance(payload, dict) else None
     if not isinstance(translations, list):
         raise ValueError("NEWS_TRANSLATION_MISSING_ITEMS")
 
     by_id = {}
+    rejected_by_id = {}
     for entry in translations:
         if not isinstance(entry, dict):
             continue
         item_id = str(entry.get("id") or "").strip()
         title_fa = _news_clean_text(entry.get("title_fa", ""), 220)
-        if item_id and _news_is_valid_persian_headline(title_fa):
+        if not item_id:
+            continue
+        reason, invalid_tokens = _news_persian_headline_rejection(title_fa)
+        if not reason:
             by_id[item_id] = title_fa
+        else:
+            rejected_by_id[item_id] = (reason, invalid_tokens)
 
     translated = 0
     for index, item in enumerate(candidates, start=1):
@@ -3093,13 +3116,20 @@ def _translate_news_headlines(items, max_items=5):
         if title_fa:
             item["title_fa"] = title_fa
             item.pop("title_fa_rejected", None)
+            item.pop("title_fa_rejected_version", None)
             translated += 1
         else:
             item.pop("title_fa", None)
             item["title_fa_rejected"] = True
+            item["title_fa_rejected_version"] = NEWS_HEADLINE_VALIDATION_VERSION
+            reason, invalid_tokens = rejected_by_id.get(
+                item_id, ("missing_or_invalid_translation", [])
+            )
             logger.warning(
-                "news_headline_translation_rejected id=%s reason=non_persian_or_incomplete",
+                "news_headline_translation_rejected id=%s reason=%s latin_fragments=%s",
                 item_id,
+                reason,
+                ",".join(invalid_tokens)[:120] or "none",
             )
     return translated
 
