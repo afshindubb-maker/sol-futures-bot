@@ -3037,7 +3037,9 @@ def _translate_news_headlines(items, max_items=5):
     raw = complete_ai_text(
         instructions,
         [{"role": "user", "content": json.dumps({"items": request_items}, ensure_ascii=False)}],
-        max_output_tokens=500,
+        # Let FreeAI use its normal output allowance: the selected fast-chat
+        # model may still consume some tokens for internal reasoning.
+        max_output_tokens=None,
         timeout=30,
         reasoning_effort="low",
         use_web_search=False,
