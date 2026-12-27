@@ -3868,7 +3868,7 @@ def _is_market_snapshot_question(user_text):
 
 
 def _contains_persian_text(value):
-    return bool(re.search(r"[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF]", str(value or "")))
+    return bool(re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", str(value or "")))
 
 
 def _call_openai_assistant(chat_id, user_text):
