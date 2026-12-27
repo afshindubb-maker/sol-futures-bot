@@ -462,16 +462,37 @@ class AIProviderTests(unittest.TestCase):
                 "long_score": 2,
                 "short_score": 3,
                 "rsi_5m": 46.86,
-                "adx_5m": 21.05,
-                "adx_15m": 31.9,
+                "adx_5m": 15.79,
+                "adx_15m": 30.59,
+                "min_adx_5m": 18.0,
+                "min_adx_15m": 18.0,
+                "trend_strength_5m_ok": False,
+                "trend_strength_15m_ok": True,
+                "long_dmi_5m_ok": False,
+                "long_dmi_15m_ok": True,
+                "short_dmi_5m_ok": True,
+                "short_dmi_15m_ok": False,
+                "min_directional_score": 4,
                 "vwap": 60.0309,
                 "vwap_distance_pct": 0.482,
                 "vwap_position": "ABOVE",
                 "volume_ratio_5m": 0.37,
                 "volume_confirmed": False,
-                "oi_change_sol_pct": -0.103,
+                "oi_available": True,
+                "cvd_available": True,
+                "confirmation_available": True,
+                "oi_change_sol_pct": 0.115,
                 "oi_interval_bias": "MORE_FALLING",
+                "oi_rising_intervals": 3,
+                "oi_falling_intervals": 5,
                 "cvd_direction": "SELL_DOMINANT",
+                "cvd_net_delta_pct": -11.511,
+                "cvd_positive_intervals": 2,
+                "cvd_negative_intervals": 6,
+                "long_oi_ok": False,
+                "short_oi_ok": False,
+                "long_cvd_ok": False,
+                "short_cvd_ok": True,
                 "long_confirmation": False,
                 "short_confirmation": False,
                 "news_block_entry": False,
@@ -490,9 +511,15 @@ class AIProviderTests(unittest.TestCase):
         self.assertIn("امتیازهای تکنیکال: لانگ ۲، شورت ۳", answer)
         self.assertIn("قیمت بالاتر از VWAP است", answer)
         self.assertIn("تأیید حجم انجام نشده است", answer)
-        self.assertIn("تأیید ورود لانگ انجام نشده است", answer)
-        self.assertIn("تأیید ورود شورت انجام نشده است", answer)
-        self.assertIn("فیلتر خبر مانع ورود نیست", answer)
+        self.assertIn("بیشترین امتیاز فعلی ۳ است", answer)
+        self.assertIn("قدرت روند در تایم‌فریم پنج‌دقیقه تأیید نشده است", answer)
+        self.assertIn("حداقل لازم ۱۸٫۰۰", answer)
+        self.assertIn("تأیید جهت DMI برای لانگ در تایم‌فریم پنج‌دقیقه انجام نشده است", answer)
+        self.assertIn("تأیید ترکیبی OI/CVD برای لانگ کامل نیست", answer)
+        self.assertIn("بخش تأییدنشده: OI و CVD", answer)
+        self.assertIn("تأیید ترکیبی OI/CVD برای شورت کامل نیست", answer)
+        self.assertIn("تغییر خالص ابتدا تا انتهای کل بازه مثبت است", answer)
+        self.assertIn("مانع خبری در مسیر ورود فعلی فعال نشده است", answer)
         self.assertIn("مانع هم‌گرایی فعال نیست", answer)
         self.assertIn("NOT_APPLICABLE", answer)
         self.assertNotIn("فاصله طولانی", answer)
