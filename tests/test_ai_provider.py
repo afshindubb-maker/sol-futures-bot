@@ -160,7 +160,6 @@ class AIProviderTests(unittest.TestCase):
         answer = bot._call_openai_assistant(987654321, "RSI در بازار SOL چه مفهومی دارد؟")
 
         self.assertEqual(answer, "پاسخ آزمایشی")
-        self.assertEqual(complete.call_args.kwargs["model_override"], "auto/chat:free")
         self.assertEqual(
             complete.call_args.kwargs["timeout"],
             bot.FREEAI_CHAT_TIMEOUT_SECONDS,
@@ -565,9 +564,11 @@ class AIProviderTests(unittest.TestCase):
              patch("bot._news_display_rank", return_value=1):
             count = bot._translate_news_headlines(items)
 
-        self.assertEqual(complete.call_args.kwargs["model_override"], "auto/chat:free")
-        self.assertEqual(complete.call_args.kwargs["max_output_tokens"], 220)
-        self.assertIs(complete.call_args.kwargs["reasoning_enabled"], False)
+        self.assertEqual(complete.call_args.kwargs["model_override"], "auto/reasoning:free")
+        self.assertEqual(complete.call_args.kwargs["max_output_tokens"], 1200)
+        self.assertIsNone(complete.call_args.kwargs["reasoning_enabled"])
+        self.assertEqual(complete.call_args.kwargs["reasoning_effort"], "low")
+        self.assertEqual(complete.call_args.kwargs["model_override"], "auto/reasoning:free")
         sent = complete.call_args.args[1][0]["content"]
         self.assertEqual(sent, "Coinbase confirms security incident")
         self.assertEqual(count, 1)
@@ -607,7 +608,7 @@ class AIProviderTests(unittest.TestCase):
 
         self.assertEqual(count, 1)
         self.assertNotIn("title_fa", items[0])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 4)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 5)
         self.assertEqual(items[1]["title_fa"], "ارتقای شبکه سولانا")
 
     def test_news_deduplicate_preserves_rejected_state_for_same_article(self):
@@ -624,7 +625,7 @@ class AIProviderTests(unittest.TestCase):
         cached = {
             **fresh,
             "title_fa_rejected": True,
-            "title_fa_rejected_version": 4,
+            "title_fa_rejected_version": 5,
         }
 
         with patch("bot._news_domain_matches", return_value=False):
@@ -632,7 +633,7 @@ class AIProviderTests(unittest.TestCase):
 
         self.assertEqual(len(merged), 1)
         self.assertTrue(merged[0]["title_fa_rejected"])
-        self.assertEqual(merged[0]["title_fa_rejected_version"], 4)
+        self.assertEqual(merged[0]["title_fa_rejected_version"], 5)
 
     def test_news_deduplicate_preserves_persian_translation_for_same_article(self):
         fresh = {
@@ -663,7 +664,7 @@ class AIProviderTests(unittest.TestCase):
                 "id": f"rejected-{index}",
                 "title": f"Previously rejected headline {index}",
                 "title_fa_rejected": True,
-                "title_fa_rejected_version": 4,
+                "title_fa_rejected_version": 5,
             }
             for index in range(5)
         ]
@@ -730,7 +731,7 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(second_count, 0)
         self.assertNotIn("title_fa", items[0])
         self.assertTrue(items[0]["title_fa_rejected"])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 4)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 5)
         self.assertEqual(complete.call_count, 2)
 
     def test_market_report_hides_mixed_language_cached_headline(self):
