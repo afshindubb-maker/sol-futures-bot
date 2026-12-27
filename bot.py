@@ -3072,11 +3072,12 @@ def _translate_news_headlines(items, max_items=5):
     raw = complete_ai_text(
         instructions,
         [{"role": "user", "content": json.dumps({"items": request_items}, ensure_ascii=False)}],
-        # Let FreeAI use its normal output allowance: the selected fast-chat
-        # model may still consume some tokens for internal reasoning.
-        max_output_tokens=None,
+        # FreeAI default output allowance is 16k tokens including reasoning.
+        # Translation is a short formatting task: disable reasoning and cap JSON output.
+        max_output_tokens=1200,
         timeout=30,
         reasoning_effort="low",
+        reasoning_enabled=False,
         use_web_search=False,
         # Headline translation is a short formatting task. Force the fast
         # chat route so the reasoning model cannot consume the whole budget.
