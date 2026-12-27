@@ -148,14 +148,6 @@ try:
     )
 except (TypeError, ValueError):
     FREEAI_CHAT_TIMEOUT_SECONDS = 35
-try:
-    # FreeAI's fast route has a separate output budget; do not inherit
-    # OpenAI's deliberately conservative token cap.
-    FREEAI_CHAT_MAX_OUTPUT_TOKENS = min(
-        4000, max(700, int(os.getenv("FREEAI_CHAT_MAX_OUTPUT_TOKENS", "2500")))
-    )
-except (TypeError, ValueError):
-    FREEAI_CHAT_MAX_OUTPUT_TOKENS = 2500
 AI_MAX_HISTORY_MESSAGES = 6
 AI_MAX_INPUT_CHARS = 2500
 try:
@@ -164,14 +156,6 @@ try:
     )
 except (TypeError, ValueError):
     AI_MAX_OUTPUT_TOKENS = 550
-try:
-    # FreeAI reasoning tokens count against the output budget. Use a larger
-    # budget only for that provider/model so OpenAI and chat routes stay unchanged.
-    FREEAI_REASONING_MAX_OUTPUT_TOKENS = min(
-        2500, max(700, int(os.getenv("FREEAI_REASONING_MAX_OUTPUT_TOKENS", "1800")))
-    )
-except (TypeError, ValueError):
-    FREEAI_REASONING_MAX_OUTPUT_TOKENS = 1800
 AI_REASONING_EFFORT = os.getenv("AI_REASONING_EFFORT", "low").strip().lower()
 if AI_REASONING_EFFORT not in {"low", "medium", "high", "xhigh"}:
     AI_REASONING_EFFORT = "low"
@@ -3863,12 +3847,11 @@ def _call_openai_assistant(chat_id, user_text):
         config["provider"] == "freeai"
         and assistant_model.startswith("auto/reasoning")
     )
+    # Do not impose our own small cap on FreeAI. Its documented default
+    # output budget is 16,000 tokens (including reasoning); the selected
+    # model may impose a lower limit. OpenAI keeps its existing budget.
     output_budget = (
-        FREEAI_REASONING_MAX_OUTPUT_TOKENS
-        if use_reasoning_route
-        else FREEAI_CHAT_MAX_OUTPUT_TOKENS
-        if config["provider"] == "freeai"
-        else AI_MAX_OUTPUT_TOKENS
+        None if config["provider"] == "freeai" else AI_MAX_OUTPUT_TOKENS
     )
     request_timeout = (
         FREEAI_ASSISTANT_TIMEOUT_SECONDS
@@ -3879,12 +3862,12 @@ def _call_openai_assistant(chat_id, user_text):
     )
     request_started = time.monotonic()
     logger.info(
-        "ai_request_started chat_id=%s provider=%s web_search=%s model=%s output_budget=%d timeout_s=%d streaming=%s",
+        "ai_request_started chat_id=%s provider=%s web_search=%s model=%s output_budget=%s timeout_s=%d streaming=%s",
         chat_id,
         config["provider"],
         wants_web_search,
         assistant_model,
-        output_budget,
+        output_budget if output_budget is not None else "provider_default",
         request_timeout,
         config["provider"] == "freeai",
     )
