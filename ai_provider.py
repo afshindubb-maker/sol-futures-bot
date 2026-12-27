@@ -297,7 +297,7 @@ def _extract_streamed_chat_completion_text(
             "request_id=%s received_done=%s",
             returned_model,
             finish_reason,
-            requested_max_tokens if requested_max_tokens is not None else "unknown",
+            requested_max_tokens if requested_max_tokens is not None else "provider_default",
             usage.get("prompt_tokens", "unknown"),
             usage.get("completion_tokens", "unknown"),
             usage.get("total_tokens", "unknown"),
@@ -326,7 +326,7 @@ def complete_text(
     instructions: str,
     messages: list[dict[str, str]],
     *,
-    max_output_tokens: int = 550,
+    max_output_tokens: int | None = 550,
     timeout: int = 25,
     reasoning_effort: str = "low",
     use_web_search: bool = False,
@@ -359,9 +359,13 @@ def complete_text(
                 {"role": "system", "content": effective_instructions},
                 *messages,
             ],
-            "max_tokens": max(1, int(max_output_tokens)),
             "stream": True,
+            # Ask FreeAI to include a final usage-only SSE chunk so we can
+            # diagnose the actual serving model and token consumption.
+            "stream_options": {"include_usage": True},
         }
+        if max_output_tokens is not None:
+            payload["max_tokens"] = max(1, int(max_output_tokens))
         # FreeAI documents reasoning_effort for its reasoning auto route. The
         # requested output budget includes reasoning tokens, so callers should
         # reserve enough headroom for a visible final answer.
@@ -373,10 +377,11 @@ def complete_text(
             "model": config["model"],
             "instructions": instructions,
             "input": messages,
-            "max_output_tokens": max(1, int(max_output_tokens)),
             "reasoning": {"effort": reasoning_effort},
             "store": False,
         }
+        if max_output_tokens is not None:
+            payload["max_output_tokens"] = max(1, int(max_output_tokens))
         if use_web_search:
             payload["tools"] = [{"type": "web_search", "search_context_size": "low"}]
 
