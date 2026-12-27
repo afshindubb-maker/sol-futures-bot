@@ -569,6 +569,7 @@ class AIProviderTests(unittest.TestCase):
             count = bot._translate_news_headlines(items)
 
         self.assertEqual(complete.call_args.kwargs["model_override"], "auto/chat:free")
+        self.assertIsNone(complete.call_args.kwargs["max_output_tokens"])
         self.assertEqual(count, 1)
         self.assertEqual(
             items[0]["title_fa"],
