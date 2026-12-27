@@ -157,6 +157,39 @@ class AIProviderTests(unittest.TestCase):
         "FREEAI_MODEL": "auto/chat:free",
     }, clear=True)
     @patch("ai_provider.requests.post")
+    def test_truncated_stream_reads_usage_and_logs_selected_model(self, post):
+        response = Mock()
+        response.status_code = 200
+        response.headers = {"x-request-id": "req_test_123"}
+        response.iter_lines.return_value = iter([
+            b'data: {"model":"provider/selected-chat-model","choices":[{"delta":{"content":"متن ناقص"},"finish_reason":"length"}]}',
+            b'data: {"choices":[],"usage":{"prompt_tokens":321,"completion_tokens":2500,"total_tokens":2821,"completion_tokens_details":{"reasoning_tokens":0}}}',
+            b"data: [DONE]",
+        ])
+        post.return_value = response
+
+        with self.assertLogs("ai_provider", level="WARNING") as captured:
+            with self.assertRaisesRegex(RuntimeError, "AI_OUTPUT_TRUNCATED"):
+                ai_provider.complete_text(
+                    "دستور سیستم",
+                    [{"role": "user", "content": "وضعیت؟"}],
+                    max_output_tokens=2500,
+                )
+
+        diagnostic = "\n".join(captured.output)
+        self.assertIn("provider/selected-chat-model", diagnostic)
+        self.assertIn("requested_max_tokens=2500", diagnostic)
+        self.assertIn("prompt_tokens=321", diagnostic)
+        self.assertIn("completion_tokens=2500", diagnostic)
+        self.assertIn("request_id=req_test_123", diagnostic)
+        response.close.assert_called_once()
+
+    @patch.dict(os.environ, {
+        "AI_PROVIDER": "freeai",
+        "FREEAI_API_KEY": "fai_test_token",
+        "FREEAI_MODEL": "auto/chat:free",
+    }, clear=True)
+    @patch("ai_provider.requests.post")
     def test_freeai_stream_decodes_persian_utf8_bytes(self, post):
         response = Mock()
         response.status_code = 200
