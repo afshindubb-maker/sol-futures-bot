@@ -15,7 +15,9 @@ _KNOWN_LATIN = {
     "sol", "solana", "btc", "bitcoin", "usdt", "rsi", "ema", "macd",
     "vwap", "adx", "dmi", "oi", "cvd", "ict", "smc", "lit", "nds",
     "atr", "fvg", "bos", "choch", "ob", "vsa", "ai", "freeai",
-    "toobit", "tradingview", "chatgpt", "m", "h", "true", "false",
+    "toobit", "tradingview", "chatgpt", "coinbase", "binance", "bybit",
+    "openmarket", "weblines", "reuters", "coindesk", "cointelegraph", "theblock",
+    "decrypt", "yahoo", "finance", "google", "m", "h", "true", "false",
     "null", "unknown", "none", "not", "applicable",
 }
 _KNOWN_FIELDS = {
