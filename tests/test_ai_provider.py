@@ -564,7 +564,7 @@ class AIProviderTests(unittest.TestCase):
              patch("bot._news_display_rank", return_value=1):
             count = bot._translate_news_headlines(items)
 
-        self.assertEqual(complete.call_args.kwargs["model_override"], "auto/chat:free")
+        self.assertEqual(complete.call_args.kwargs["model_override"], "auto/reasoning:free")
         self.assertEqual(complete.call_args.kwargs["max_output_tokens"], 1200)
         self.assertIsNone(complete.call_args.kwargs["reasoning_enabled"])
         self.assertEqual(complete.call_args.kwargs["reasoning_effort"], "low")
