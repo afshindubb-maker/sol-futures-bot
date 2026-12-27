@@ -3041,6 +3041,9 @@ def _translate_news_headlines(items, max_items=5):
         timeout=30,
         reasoning_effort="low",
         use_web_search=False,
+        # Headline translation is a short formatting task. Force the fast
+        # chat route so the reasoning model cannot consume the whole budget.
+        model_override="auto/chat:free",
     )
     text = str(raw or "").strip()
     text = text.replace(chr(96) * 3 + "json", "").replace(chr(96) * 3, "").strip()
