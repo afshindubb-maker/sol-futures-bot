@@ -2468,7 +2468,7 @@ def _news_clean_text(value, limit=1200):
 
 # Only standard crypto asset tickers may remain in Latin script in a Persian
 # headline. Company names, publisher labels, and RSS metadata must be Persian.
-NEWS_HEADLINE_VALIDATION_VERSION = 4
+NEWS_HEADLINE_VALIDATION_VERSION = 5
 
 
 NEWS_ALLOWED_HEADLINE_TICKERS = {
@@ -3102,12 +3102,12 @@ def _translate_news_headlines(items, max_items=5):
         "نقل‌قول، قالب JSON یا کد برگردان."
     )
     translation_options = {
-        "max_output_tokens": 220,
+        "max_output_tokens": 1200,
         "timeout": 30,
         "reasoning_effort": "low",
-        "reasoning_enabled": False,
+        "reasoning_enabled": None,
         "use_web_search": False,
-        "model_override": "auto/chat:free",
+        "model_override": "auto/reasoning:free",
     }
 
     def _plain_headline(value):
