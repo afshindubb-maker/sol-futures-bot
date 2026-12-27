@@ -448,6 +448,79 @@ class AIProviderTests(unittest.TestCase):
         self.assertIn("WAIT_VOLUME یعنی شرط حجم هنوز تأیید نشده است", instructions)
         self.assertIn("اگر شواهد کافی نیست", instructions)
 
+
+    @patch("bot._build_ai_context")
+    @patch("bot.get_provider_config", side_effect=AssertionError("local snapshot must not call provider"))
+    def test_market_snapshot_question_uses_deterministic_persian_report(self, get_config, build_context):
+        build_context.return_value = {
+            "latest_analysis": {
+                "price": 60.32,
+                "final_direction": "NO TRADE",
+                "technical_direction": "NO TRADE",
+                "base_direction": "NO TRADE",
+                "market_bias": "NEUTRAL",
+                "long_score": 2,
+                "short_score": 3,
+                "rsi_5m": 46.86,
+                "adx_5m": 21.05,
+                "adx_15m": 31.9,
+                "vwap": 60.0309,
+                "vwap_distance_pct": 0.482,
+                "vwap_position": "ABOVE",
+                "volume_ratio_5m": 0.37,
+                "volume_confirmed": False,
+                "oi_change_sol_pct": -0.103,
+                "oi_interval_bias": "MORE_FALLING",
+                "cvd_direction": "SELL_DOMINANT",
+                "long_confirmation": False,
+                "short_confirmation": False,
+                "news_block_entry": False,
+                "confluence_block_entry": False,
+                "signal_confluence": {"status": "NOT_APPLICABLE", "reasons": []},
+            },
+            "news_bias": "BEARISH",
+            "verified_news_bias": "BEARISH",
+        }
+
+        answer = bot._call_openai_assistant(
+            987654330,
+            "آخرین تحلیل SOL را خلاصه کن و فیلترهای ورود تأییدنشده را نام ببر.",
+        )
+
+        self.assertIn("امتیازهای تکنیکال: لانگ ۲، شورت ۳", answer)
+        self.assertIn("قیمت بالاتر از VWAP است", answer)
+        self.assertIn("تأیید حجم انجام نشده است", answer)
+        self.assertIn("تأیید ورود لانگ انجام نشده است", answer)
+        self.assertIn("تأیید ورود شورت انجام نشده است", answer)
+        self.assertIn("فیلتر خبر مانع ورود نیست", answer)
+        self.assertIn("مانع هم‌گرایی فعال نیست", answer)
+        self.assertIn("NOT_APPLICABLE", answer)
+        self.assertNotIn("فاصله طولانی", answer)
+        self.assertNotIn("lengthy", answer)
+        get_config.assert_not_called()
+
+    def test_market_snapshot_intent_is_detected(self):
+        self.assertTrue(bot._is_market_snapshot_question(
+            "آخرین تحلیل SOL را خلاصه کن و فیلترهای ورود تأییدنشده را نام ببر."
+        ))
+        self.assertTrue(bot._is_market_snapshot_question("وضعیت فعلی بازار سول چیست؟"))
+        self.assertFalse(bot._is_market_snapshot_question("اندیکاتور RSI چیست؟"))
+
+    def test_persian_quality_guard_detects_mixed_and_foreign_scripts(self):
+        from ai_response_quality import inspect_persian_output
+
+        bad = "امتیازات lengthy ۲ و short ۳ است؛ available false؛ 單독"
+        result = inspect_persian_output(bad)
+        self.assertTrue(result["is_corrupted"])
+        self.assertTrue(result["foreign_script"])
+        self.assertIn("lengthy", result["unexpected_tokens"])
+
+    def test_persian_quality_guard_allows_known_market_codes(self):
+        from ai_response_quality import inspect_persian_output
+
+        good = "جهت نهایی NO TRADE است و وضعیت هم‌گرایی NOT_APPLICABLE ثبت شده است."
+        self.assertFalse(inspect_persian_output(good)["is_corrupted"])
+
     def test_unknown_provider_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "AI_PROVIDER_UNSUPPORTED"):
             ai_provider.get_provider_config({"AI_PROVIDER": "unknown"})
