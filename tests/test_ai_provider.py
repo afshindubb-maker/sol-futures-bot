@@ -72,6 +72,7 @@ class AIProviderTests(unittest.TestCase):
             [{"role": "user", "content": "سلام"}],
             max_output_tokens=400,
             timeout=10,
+            reasoning_enabled=False,
         )
 
         self.assertEqual(answer, "پاسخ آزمایشی")
@@ -79,6 +80,7 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(args[0], "https://www.freeai.com/api/v1/chat/completions")
         self.assertEqual(kwargs["json"]["model"], "auto/chat:free")
         self.assertEqual(kwargs["json"]["max_tokens"], 400)
+        self.assertEqual(kwargs["json"]["reasoning"], {"enabled": False})
         self.assertEqual(kwargs["json"]["stream_options"], {"include_usage": True})
         self.assertEqual(kwargs["json"]["messages"][0]["role"], "system")
         self.assertEqual(kwargs["json"]["messages"][1]["content"], "سلام")
@@ -569,7 +571,8 @@ class AIProviderTests(unittest.TestCase):
             count = bot._translate_news_headlines(items)
 
         self.assertEqual(complete.call_args.kwargs["model_override"], "auto/chat:free")
-        self.assertIsNone(complete.call_args.kwargs["max_output_tokens"])
+        self.assertEqual(complete.call_args.kwargs["max_output_tokens"], 1200)
+        self.assertIs(complete.call_args.kwargs["reasoning_enabled"], False)
         self.assertEqual(count, 1)
         self.assertEqual(
             items[0]["title_fa"],

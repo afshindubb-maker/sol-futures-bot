@@ -329,6 +329,7 @@ def complete_text(
     max_output_tokens: int | None = 550,
     timeout: int = 25,
     reasoning_effort: str = "low",
+    reasoning_enabled: bool | None = None,
     use_web_search: bool = False,
     model_override: str | None = None,
 ) -> str:
@@ -366,6 +367,8 @@ def complete_text(
         }
         if max_output_tokens is not None:
             payload["max_tokens"] = max(1, int(max_output_tokens))
+        if reasoning_enabled is not None:
+            payload["reasoning"] = {"enabled": bool(reasoning_enabled)}
         # FreeAI documents reasoning_effort for its reasoning auto route. The
         # requested output budget includes reasoning tokens, so callers should
         # reserve enough headroom for a visible final answer.
