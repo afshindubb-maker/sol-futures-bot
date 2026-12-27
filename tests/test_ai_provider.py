@@ -162,7 +162,7 @@ class AIProviderTests(unittest.TestCase):
         response.status_code = 200
         response.headers = {"x-request-id": "req_test_123"}
         response.iter_lines.return_value = iter([
-            b'data: {"model":"provider/selected-chat-model","choices":[{"delta":{"content":"متن ناقص"},"finish_reason":"length"}]}',
+            'data: {"model":"provider/selected-chat-model","choices":[{"delta":{"content":"متن ناقص"},"finish_reason":"length"}]}'.encode("utf-8"),
             b'data: {"choices":[],"usage":{"prompt_tokens":321,"completion_tokens":2500,"total_tokens":2821,"completion_tokens_details":{"reasoning_tokens":0}}}',
             b"data: [DONE]",
         ])
