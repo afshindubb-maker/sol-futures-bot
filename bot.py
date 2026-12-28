@@ -2468,8 +2468,12 @@ def _news_clean_text(value, limit=1200):
 
 # Only standard crypto asset tickers may remain in Latin script in a Persian
 # headline. Company names, publisher labels, and RSS metadata must be Persian.
-NEWS_HEADLINE_VALIDATION_VERSION = 7
+NEWS_HEADLINE_VALIDATION_VERSION = 8
 
+
+# Use a direct FreeAI model ID for requests that need reasoning.enabled=False.
+# FreeAI only forwards that control to compatible direct model routes.
+FREEAI_NEWS_MODEL = "cheaperinference/nemotron-3.5-lightning-free"
 
 NEWS_ALLOWED_HEADLINE_TICKERS = {
     "SOL", "BTC", "ETH", "BNB", "XRP", "ADA", "DOGE", "TON",
@@ -3105,10 +3109,10 @@ def _translate_news_headlines(items, max_items=5):
         "max_output_tokens": 1200,
         "timeout": 30,
         "use_web_search": False,
-        # The chat route may still select a model that reasons by default.
-        # Explicitly disable reasoning so the output budget is available for the translation.
+        # Use the documented direct model route so reasoning can be disabled explicitly
+        # and the output budget remains available for the Persian translation.
         "reasoning_enabled": False,
-        "model_override": "auto/chat:free",
+        "model_override": FREEAI_NEWS_MODEL,
     }
 
     def _plain_headline(value):
@@ -4298,16 +4302,25 @@ def _generate_ai_news_report(news_context):
         "داده‌های خبر برای تهیه بولتن تحلیلی:\n"
         + build_news_ai_payload(news_context, items)
     )
+    completion_options = {
+        "max_output_tokens": max(700, AI_MAX_OUTPUT_TOKENS),
+        "timeout": OPENAI_TIMEOUT_SECONDS,
+        "use_web_search": False,
+    }
+    if config["provider"] == "freeai":
+        # reasoning.enabled is forwarded on compatible direct model routes,
+        # not assumed to be supported by the Auto router.
+        completion_options.update({
+            "model_override": FREEAI_NEWS_MODEL,
+            "reasoning_enabled": False,
+        })
+    else:
+        completion_options["reasoning_effort"] = AI_REASONING_EFFORT
+
     answer = complete_ai_text(
         instructions,
         [{"role": "user", "content": user_message}],
-        max_output_tokens=max(700, AI_MAX_OUTPUT_TOKENS),
-        timeout=OPENAI_TIMEOUT_SECONDS,
-        reasoning_effort=AI_REASONING_EFFORT,
-        # The free chat route may spend the entire token budget on hidden reasoning.
-        # This report needs visible Persian text, so disable reasoning explicitly.
-        reasoning_enabled=False,
-        use_web_search=False,
+        **completion_options,
     )
     return (
         "📰 تحلیل خبری هوشمند SOL و بازار رمزارز\n\n"
