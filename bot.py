@@ -4303,7 +4303,13 @@ def _generate_ai_news_report(news_context):
         + build_news_ai_payload(news_context, items)
     )
     completion_options = {
-        "max_output_tokens": max(700, AI_MAX_OUTPUT_TOKENS),
+        # The five-story digest was cut off at 700 tokens in production.
+        # The direct free Nemotron route documents 2048-token examples, so
+        # reserve a report-sized budget without changing the general AI cap.
+        "max_output_tokens": (
+            2048 if config["provider"] == "freeai"
+            else max(700, AI_MAX_OUTPUT_TOKENS)
+        ),
         "timeout": OPENAI_TIMEOUT_SECONDS,
         "use_web_search": False,
     }
