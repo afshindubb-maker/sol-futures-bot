@@ -2468,7 +2468,7 @@ def _news_clean_text(value, limit=1200):
 
 # Only standard crypto asset tickers may remain in Latin script in a Persian
 # headline. Company names, publisher labels, and RSS metadata must be Persian.
-NEWS_HEADLINE_VALIDATION_VERSION = 6
+NEWS_HEADLINE_VALIDATION_VERSION = 7
 
 
 NEWS_ALLOWED_HEADLINE_TICKERS = {
@@ -3105,8 +3105,9 @@ def _translate_news_headlines(items, max_items=5):
         "max_output_tokens": 1200,
         "timeout": 30,
         "use_web_search": False,
-        # Headline translation is a short language task, not a deep-reasoning task.
-        # Keep it on FreeAI's free chat route so reasoning cannot consume the budget.
+        # The chat route may still select a model that reasons by default.
+        # Explicitly disable reasoning so the output budget is available for the translation.
+        "reasoning_enabled": False,
         "model_override": "auto/chat:free",
     }
 
