@@ -4304,6 +4304,9 @@ def _generate_ai_news_report(news_context):
         max_output_tokens=max(700, AI_MAX_OUTPUT_TOKENS),
         timeout=OPENAI_TIMEOUT_SECONDS,
         reasoning_effort=AI_REASONING_EFFORT,
+        # The free chat route may spend the entire token budget on hidden reasoning.
+        # This report needs visible Persian text, so disable reasoning explicitly.
+        reasoning_enabled=False,
         use_web_search=False,
     )
     return (
