@@ -564,7 +564,7 @@ class AIProviderTests(unittest.TestCase):
              patch("bot._news_display_rank", return_value=1):
             count = bot._translate_news_headlines(items)
 
-        self.assertEqual(complete.call_args.kwargs["model_override"], "auto/chat:free")
+        self.assertEqual(complete.call_args.kwargs["model_override"], bot.FREEAI_NEWS_MODEL)
         self.assertEqual(complete.call_args.kwargs["max_output_tokens"], 1200)
         self.assertIs(complete.call_args.kwargs["reasoning_enabled"], False)
         self.assertNotIn("reasoning_effort", complete.call_args.kwargs)
@@ -586,11 +586,13 @@ class AIProviderTests(unittest.TestCase):
         }]
         context = {"fresh": True, "items": items}
         with patch("bot.select_news_items", return_value=items), \
-             patch("bot.get_provider_config", return_value={"api_key": "test-key"}), \
+             patch("bot.get_provider_config", return_value={"api_key": "test-key", "provider": "freeai"}), \
              patch("bot.complete_ai_text", return_value="گزارش آزمایشی فارسی") as complete:
             report = bot._generate_ai_news_report(context)
 
         self.assertIs(complete.call_args.kwargs["reasoning_enabled"], False)
+        self.assertEqual(complete.call_args.kwargs["model_override"], bot.FREEAI_NEWS_MODEL)
+        self.assertNotIn("reasoning_effort", complete.call_args.kwargs)
         self.assertIn("گزارش آزمایشی فارسی", report)
         self.assertIn("cointelegraph.com/example", report)
 
@@ -625,7 +627,7 @@ class AIProviderTests(unittest.TestCase):
 
         self.assertEqual(count, 1)
         self.assertNotIn("title_fa", items[0])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 7)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 8)
         self.assertEqual(items[1]["title_fa"], "ارتقای شبکه سولانا")
 
     def test_news_deduplicate_preserves_rejected_state_for_same_article(self):
@@ -681,7 +683,7 @@ class AIProviderTests(unittest.TestCase):
                 "id": f"rejected-{index}",
                 "title": f"Previously rejected headline {index}",
                 "title_fa_rejected": True,
-                "title_fa_rejected_version": 7,
+                "title_fa_rejected_version": 8,
             }
             for index in range(5)
         ]
@@ -721,7 +723,7 @@ class AIProviderTests(unittest.TestCase):
             "id": "story-old-rejection",
             "title": "Coinbase confirms security incident",
             "title_fa_rejected": True,
-            "title_fa_rejected_version": 6,
+            "title_fa_rejected_version": 7,
         }]
         with patch("bot.is_ai_configured", return_value=True), \
              patch("bot.complete_ai_text", return_value="کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"), \
@@ -748,7 +750,7 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(second_count, 0)
         self.assertNotIn("title_fa", items[0])
         self.assertTrue(items[0]["title_fa_rejected"])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 7)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 8)
         self.assertEqual(complete.call_count, 2)
 
     def test_market_report_hides_mixed_language_cached_headline(self):
