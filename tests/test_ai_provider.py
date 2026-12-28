@@ -593,6 +593,7 @@ class AIProviderTests(unittest.TestCase):
         self.assertIs(complete.call_args.kwargs["reasoning_enabled"], False)
         self.assertEqual(complete.call_args.kwargs["model_override"], bot.FREEAI_NEWS_MODEL)
         self.assertNotIn("reasoning_effort", complete.call_args.kwargs)
+        self.assertEqual(complete.call_args.kwargs["max_output_tokens"], 2048)
         self.assertIn("گزارش آزمایشی فارسی", report)
         self.assertIn("cointelegraph.com/example", report)
 
