@@ -3104,10 +3104,10 @@ def _translate_news_headlines(items, max_items=5):
     translation_options = {
         "max_output_tokens": 1200,
         "timeout": 30,
-        "reasoning_effort": "low",
-        "reasoning_enabled": None,
         "use_web_search": False,
-        "model_override": "auto/reasoning:free",
+        # Headline translation is a short language task, not a deep-reasoning task.
+        # Keep it on FreeAI's free chat route so reasoning cannot consume the budget.
+        "model_override": "auto/chat:free",
     }
 
     def _plain_headline(value):
