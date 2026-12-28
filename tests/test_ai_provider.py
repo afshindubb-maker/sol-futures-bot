@@ -607,7 +607,7 @@ class AIProviderTests(unittest.TestCase):
 
         self.assertEqual(count, 1)
         self.assertNotIn("title_fa", items[0])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 5)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 6)
         self.assertEqual(items[1]["title_fa"], "ارتقای شبکه سولانا")
 
     def test_news_deduplicate_preserves_rejected_state_for_same_article(self):
@@ -663,7 +663,7 @@ class AIProviderTests(unittest.TestCase):
                 "id": f"rejected-{index}",
                 "title": f"Previously rejected headline {index}",
                 "title_fa_rejected": True,
-                "title_fa_rejected_version": 5,
+                "title_fa_rejected_version": 6,
             }
             for index in range(5)
         ]
@@ -698,12 +698,12 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(complete.call_count, 2)
         self.assertEqual(items[0]["title_fa"], "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد")
 
-    def test_news_headline_rejected_by_older_validator_is_retried(self):
+    def test_news_headline_rejected_by_previous_validator_is_retried(self):
         items = [{
             "id": "story-old-rejection",
             "title": "Coinbase confirms security incident",
             "title_fa_rejected": True,
-            "title_fa_rejected_version": 3,
+            "title_fa_rejected_version": 5,
         }]
         with patch("bot.is_ai_configured", return_value=True), \
              patch("bot.complete_ai_text", return_value="کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"), \
@@ -730,7 +730,7 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(second_count, 0)
         self.assertNotIn("title_fa", items[0])
         self.assertTrue(items[0]["title_fa_rejected"])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 5)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 6)
         self.assertEqual(complete.call_count, 2)
 
     def test_market_report_hides_mixed_language_cached_headline(self):
