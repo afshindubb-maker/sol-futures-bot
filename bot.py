@@ -3109,8 +3109,8 @@ def _translate_news_headlines(items, max_items=5):
         "max_output_tokens": 1200,
         "timeout": 30,
         "use_web_search": False,
-        # The chat route may still select a model that reasons by default.
-        # Explicitly disable reasoning so the output budget is available for the translation.
+        # Use the documented direct model route so reasoning can be disabled explicitly
+        # and the output budget remains available for the Persian translation.
         "reasoning_enabled": False,
         "model_override": FREEAI_NEWS_MODEL,
     }
