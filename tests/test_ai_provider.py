@@ -586,7 +586,7 @@ class AIProviderTests(unittest.TestCase):
         }]
         context = {"fresh": True, "items": items}
         with patch("bot.select_news_items", return_value=items), \
-             patch("bot.get_provider_config", return_value={"api_key": "test-key"}), \\
+             patch("bot.get_provider_config", return_value={"api_key": "test-key"}), \
              patch("bot.complete_ai_text", return_value="گزارش آزمایشی فارسی") as complete:
             report = bot._generate_ai_news_report(context)
 
