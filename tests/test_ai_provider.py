@@ -756,6 +756,24 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(complete.call_count, 1)
         self.assertEqual(items[-1]["title_fa"], "ارتقای شبکه سولانا")
 
+    def test_stale_rejected_headlines_are_retried_after_fresh_candidates(self):
+        item = {
+            "id": "stale-rejected",
+            "title": "Coinbase confirms security incident",
+            "title_fa_rejected": True,
+            "title_fa_rejected_version": 10,
+        }
+        replies = ["کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"]
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", side_effect=replies) as complete, \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            count = bot._translate_news_headlines([item], max_items=1)
+
+        self.assertEqual(count, 1)
+        self.assertEqual(complete.call_count, 1)
+        self.assertEqual(item["title_fa"], "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد")
+
     def test_semantically_wrong_persian_headline_triggers_beam_repair(self):
         source = (
             "Who are Lazarus Group and TraderTraitor? Inside North Korea's hacking groups"
