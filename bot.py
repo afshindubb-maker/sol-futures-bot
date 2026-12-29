@@ -4367,11 +4367,12 @@ def _generate_ai_news_report(news_context):
         "use_web_search": False,
     }
     if config["provider"] == "freeai":
-        # reasoning.enabled is forwarded on compatible direct model routes,
-        # not assumed to be supported by the Auto router.
+        # Direct FreeAI models accept a portable reasoning-effort control.
+        # Request no internal reasoning so the output budget remains available
+        # for the user-visible Persian narrative.
         completion_options.update({
             "model_override": FREEAI_NEWS_MODEL,
-            "reasoning_enabled": False,
+            "freeai_reasoning_effort": "none",
         })
     else:
         completion_options["reasoning_effort"] = AI_REASONING_EFFORT
@@ -4405,7 +4406,8 @@ def _generate_ai_news_report(news_context):
         repair_options = {
             **completion_options,
             "model_override": FREEAI_NEWS_REPAIR_MODEL,
-            "max_output_tokens": 1200,
+            "freeai_reasoning_effort": "none",
+            "max_output_tokens": 2048,
         }
         try:
             repaired_answer = complete_ai_text(

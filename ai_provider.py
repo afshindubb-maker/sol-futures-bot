@@ -330,6 +330,7 @@ def complete_text(
     timeout: int = 25,
     reasoning_effort: str = "low",
     reasoning_enabled: bool | None = None,
+    freeai_reasoning_effort: str | None = None,
     use_web_search: bool = False,
     model_override: str | None = None,
 ) -> str:
@@ -367,12 +368,18 @@ def complete_text(
         }
         if max_output_tokens is not None:
             payload["max_tokens"] = max(1, int(max_output_tokens))
-        if reasoning_enabled is not None:
+        if reasoning_enabled is not None and freeai_reasoning_effort is not None:
+            raise ValueError("AI_REASONING_CONTROLS_CONFLICT")
+        if freeai_reasoning_effort is not None:
+            effort = str(freeai_reasoning_effort).strip().lower()
+            if effort not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}:
+                raise ValueError("AI_FREEAI_REASONING_EFFORT_INVALID")
+            payload["reasoning"] = {"effort": effort}
+        elif reasoning_enabled is not None:
             payload["reasoning"] = {"enabled": bool(reasoning_enabled)}
-        # FreeAI documents reasoning_effort for its reasoning auto route. The
-        # requested output budget includes reasoning tokens, so callers should
-        # reserve enough headroom for a visible final answer.
-        if config["model"].startswith("auto/reasoning"):
+        # FreeAI's Auto Reasoning route uses its top-level effort control.
+        # Direct model routes use the portable reasoning object above.
+        if config["model"].startswith("auto/reasoning") and freeai_reasoning_effort is None:
             effort = reasoning_effort if reasoning_effort in {"low", "medium", "high"} else "low"
             payload["reasoning_effort"] = effort
     else:
