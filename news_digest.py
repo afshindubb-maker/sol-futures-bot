@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from html import unescape
 import json
 import re
+import unicodedata
 from typing import Any
 from urllib.parse import urlparse
 
@@ -32,7 +33,11 @@ _LABELS = {
         "COINBASE": "کوین‌بیس",
         "KRAKEN": "کراکن",
         "BYBIT": "بای‌بیت",
-        "OKX": "OKX",
+        "OKX": "اوکی‌ایکس",
+        "CRYPTO_MARKET": "بازار رمزارز",
+        "AAVE": "آوه",
+        "BITGET": "بیت‌گت",
+        "GOPAX": "گوپکس",
         "LEDGER": "لجر",
         "METAMASK": "متامسک",
         "GENERAL": "عمومی",
@@ -44,7 +49,7 @@ _LABELS = {
         "MARKET": "بازار",
         "INSTITUTIONAL": "سرمایه‌گذاران نهادی",
         "EXCHANGE": "صرافی",
-        "ETF": "ETF",
+        "ETF": "صندوق قابل معامله",
         "RECAP": "مرور بازار",
         "OTHER": "سایر",
     },
@@ -83,13 +88,115 @@ def _clean(value: Any, limit: int = 520) -> str:
     return text
 
 
+_ALLOWED_LATIN_TICKERS = {
+    "SOL", "BTC", "ETH", "BNB", "XRP", "ADA", "DOGE", "TON",
+    "TRX", "DOT", "LTC", "AVAX", "LINK", "USDT", "USDC",
+}
+_PERSIAN_SCRIPT_RANGES = (
+    (0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF),
+    (0xFB50, 0xFDFF), (0xFE70, 0xFEFF),
+)
+
+
+def _is_persian_text(value: Any) -> bool:
+    """Accept Persian/Arabic-script text and approved crypto tickers only."""
+    text = _clean(value, 2000)
+    if not text or not re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", text):
+        return False
+
+    for char in text:
+        if not unicodedata.category(char).startswith("L"):
+            continue
+        codepoint = ord(char)
+        if any(start <= codepoint <= end for start, end in _PERSIAN_SCRIPT_RANGES):
+            continue
+        if codepoint < 128:
+            continue
+        return False
+
+    for token in re.findall(r"[A-Za-z][A-Za-z0-9_-]*", text):
+        if token.upper() not in _ALLOWED_LATIN_TICKERS:
+            return False
+    return True
+
+
+def inspect_persian_news_analysis(value: Any) -> dict[str, Any]:
+    """Strictly validate the AI-only narrative, not its deterministic fact sheet."""
+    text = str(value or "").strip()
+    persian_letters = len(re.findall(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", text))
+    if persian_letters < 70:
+        return {"valid": False, "reason": "too_short_or_missing_persian", "unexpected_tokens": [], "persian_letters": persian_letters}
+    if len(text) > 1800:
+        return {"valid": False, "reason": "too_long", "unexpected_tokens": [], "persian_letters": persian_letters}
+
+    for char in text:
+        if not unicodedata.category(char).startswith("L"):
+            continue
+        codepoint = ord(char)
+        if any(start <= codepoint <= end for start, end in _PERSIAN_SCRIPT_RANGES):
+            continue
+        if codepoint < 128:
+            continue
+        return {"valid": False, "reason": "foreign_script", "unexpected_tokens": [], "persian_letters": persian_letters}
+
+    unexpected = [
+        token for token in re.findall(r"[A-Za-z][A-Za-z0-9_-]*", text)
+        if token.upper() not in _ALLOWED_LATIN_TICKERS
+    ]
+    if unexpected:
+        return {"valid": False, "reason": "latin_fragments", "unexpected_tokens": sorted(set(unexpected), key=str.casefold)[:12], "persian_letters": persian_letters}
+    if any(char.isdigit() for char in text):
+        return {"valid": False, "reason": "unverified_numeric_claim", "unexpected_tokens": [], "persian_letters": persian_letters}
+    return {"valid": True, "reason": "", "unexpected_tokens": [], "persian_letters": persian_letters}
+
+
+def _fa_digits(value: Any) -> str:
+    return str(value).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+
+
+_PUBLISHER_LABELS = {
+    "cointelegraph": "کوین‌تلگراف",
+    "coindesk": "کوین‌دسک",
+    "the block": "د بلاک",
+    "theblock": "د بلاک",
+    "decrypt": "دیکریپت",
+    "google": "گوگل نیوز",
+}
+
+
+def _publisher_fa(item: dict[str, Any]) -> str:
+    source = str(item.get("source_name") or "").casefold()
+    domain = str(item.get("source_domain") or "").casefold()
+    url = str(item.get("url") or "")
+    host = (urlparse(url).hostname or "").casefold()
+    for key, label in _PUBLISHER_LABELS.items():
+        if key in source or key in domain or key in host:
+            return label
+    return "ناشر ثبت‌شده"
+
+
+def _display_title_fa(item: dict[str, Any]) -> str:
+    title = item.get("title_fa")
+    if _is_persian_text(title):
+        return _clean(title, 220)
+    return "ترجمهٔ فارسیِ تأییدشده برای این تیتر در دسترس نیست."
+
+
+def _display_summary_fa(item: dict[str, Any]) -> str:
+    summary = item.get("summary_fa")
+    if _is_persian_text(summary):
+        return _clean(summary, 520)
+    return "خلاصهٔ فارسیِ تأییدشده در فید موجود نیست."
+
+
 def _published_at(item: dict[str, Any]) -> str:
     raw = item.get("published_ts", 0)
     try:
         stamp = float(raw or 0)
         if stamp <= 0:
             return "زمان انتشار نامشخص"
-        return datetime.fromtimestamp(stamp, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        rendered = datetime.fromtimestamp(stamp, tz=timezone.utc).strftime("%Y-%m-%d، ساعت %H:%M")
+        return _fa_digits(rendered) + " به وقت هماهنگ جهانی"
     except (TypeError, ValueError, OverflowError, OSError):
         return "زمان انتشار نامشخص"
 
@@ -176,7 +283,7 @@ def format_news_report(news_context: dict[str, Any], max_items: int = 5) -> str:
     if not items:
         return (
             "📰 بولتن خبری SOL و بازار رمزارز\n"
-            f"منابع سالم: {news_context.get('healthy_sources', 0)} از 6\n"
+            f"منابع سالم: {_fa_digits(news_context.get('healthy_sources', 0))} از {_fa_digits(6)}\n"
             "در بازه ۷۲ ساعت اخیر خبر مهم و قابل‌نمایش با معیارهای اعتبار فعلی پیدا نشد."
         )
 
@@ -185,18 +292,18 @@ def format_news_report(news_context: dict[str, Any], max_items: int = 5) -> str:
     lines = [
         "📰 بولتن تحلیلی اخبار SOL و بازار رمزارز",
         "بازه بررسی: ۷۲ ساعت اخیر | ترتیب: اهمیت، اعتبار منبع و ارتباط با SOL",
-        f"وضعیت دریافت: تازه | منابع سالم: {news_context.get('healthy_sources', 0)} از 6",
+        f"وضعیت دریافت: تازه | منابع سالم: {_fa_digits(news_context.get('healthy_sources', 0))} از {_fa_digits(6)}",
         f"جهت‌گیری خبرهای تأییدشده: {bias} | جهت‌گیری همه خبرهای مرتبط: {general_bias}",
         f"خبرهای مهم تأییدشده: {news_context.get('verified_high_count', 0)}",
         "━━━━━━━━━━━━━━",
     ]
 
     for index, item in enumerate(items, start=1):
-        title = _clean(item.get("title"), 220) or "تیتر ناموجود"
-        source = _clean(item.get("source_name") or item.get("source_domain") or "منبع نامشخص", 90)
-        summary = _clean(item.get("summary"), 520)
-        entity = _LABELS["entity"].get(item.get("entity"), _clean(item.get("entity"), 40) or "نامشخص")
-        category = _LABELS["category"].get(item.get("category"), _clean(item.get("category"), 40) or "نامشخص")
+        title = _display_title_fa(item)
+        source = _publisher_fa(item)
+        summary = _display_summary_fa(item)
+        entity = _LABELS["entity"].get(item.get("entity"), "بازار رمزارز")
+        category = _LABELS["category"].get(item.get("category"), "سایر")
         severity = _LABELS["severity"].get(item.get("severity"), "نامشخص")
         sentiment = _LABELS["sentiment"].get(item.get("sentiment"), "نامشخص")
         verification = _LABELS["verification"].get(item.get("verification"), "نامشخص")
@@ -206,7 +313,7 @@ def format_news_report(news_context: dict[str, Any], max_items: int = 5) -> str:
             f"موضوع: {entity} | دسته: {category} | اهمیت: {severity}",
             f"برچسب احساس خبر: {sentiment} | اعتبار: {verification}",
             f"ناشر: {source} | انتشار: {_published_at(item)}",
-            "خلاصه RSS: " + (summary if summary else "خلاصه‌ای در فید ناشر موجود نیست؛ این مورد فقط بر اساس تیتر طبقه‌بندی شده است."),
+            "خلاصهٔ خبر: " + summary,
             "برداشت محتاطانه: " + _impact_note(item),
         ])
         url = str(item.get("url") or "").strip()
@@ -225,28 +332,17 @@ def format_news_report(news_context: dict[str, Any], max_items: int = 5) -> str:
 def build_news_ai_payload(news_context: dict[str, Any], items: list[dict[str, Any]]) -> str:
     """Serialize only the relevant news evidence for a language-model synthesis."""
     payload = {
-        "window_hours": 72,
-        "news_bias": news_context.get("bias"),
-        "verified_news_bias": news_context.get("verified_bias"),
-        "healthy_sources": news_context.get("healthy_sources"),
-        "verified_high_count": news_context.get("verified_high_count"),
         "items": [
             {
-                "title": _clean(item.get("title"), 220),
+                "reported_title": _clean(item.get("title"), 220),
                 "rss_excerpt": _clean(item.get("summary"), 900),
-                "publisher": _clean(item.get("source_name") or item.get("source_domain"), 90),
-                "published_at_utc": _published_at(item),
-                "entity": item.get("entity"),
-                "category": item.get("category"),
-                "severity": item.get("severity"),
-                "sentiment": item.get("sentiment"),
-                "verification": item.get("verification"),
-                "url": item.get("url"),
+                "asset_context": _LABELS["entity"].get(item.get("entity"), "بازار رمزارز"),
+                "topic": _LABELS["category"].get(item.get("category"), "سایر"),
             }
             for item in items
         ],
         "evidence_limit": (
-            "Only titles and RSS excerpts are available; the full article text was not fetched."
+            "Only publisher headlines and RSS excerpts are available; the full article text was not fetched."
         ),
     }
     return json.dumps(payload, ensure_ascii=False)
@@ -256,8 +352,8 @@ def format_news_sources(items: list[dict[str, Any]]) -> str:
     """Append deterministic source links so the generated summary cannot invent URLs."""
     lines = ["منابع و لینک خبرهای استفاده‌شده:"]
     for item in items:
-        source = _clean(item.get("source_name") or item.get("source_domain") or "ناشر", 90)
-        title = _clean(item.get("title"), 130)
+        source = _publisher_fa(item)
+        title = _display_title_fa(item)
         url = str(item.get("url") or "").strip()
         if urlparse(url).scheme == "https" and urlparse(url).netloc:
             lines.append(f"• {source} — {title}\n  {url}")
