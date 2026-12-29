@@ -294,7 +294,7 @@ def format_news_report(news_context: dict[str, Any], max_items: int = 5) -> str:
         "بازه بررسی: ۷۲ ساعت اخیر | ترتیب: اهمیت، اعتبار منبع و ارتباط با SOL",
         f"وضعیت دریافت: تازه | منابع سالم: {_fa_digits(news_context.get('healthy_sources', 0))} از {_fa_digits(6)}",
         f"جهت‌گیری خبرهای تأییدشده: {bias} | جهت‌گیری همه خبرهای مرتبط: {general_bias}",
-        f"خبرهای مهم تأییدشده: {news_context.get('verified_high_count', 0)}",
+        f"خبرهای مهم تأییدشده: {_fa_digits(news_context.get('verified_high_count', 0))}",
         "━━━━━━━━━━━━━━",
     ]
 
@@ -309,7 +309,7 @@ def format_news_report(news_context: dict[str, Any], max_items: int = 5) -> str:
         verification = _LABELS["verification"].get(item.get("verification"), "نامشخص")
 
         lines.extend([
-            f"{index}) {title}",
+            f"{_fa_digits(index)}) {title}",
             f"موضوع: {entity} | دسته: {category} | اهمیت: {severity}",
             f"برچسب احساس خبر: {sentiment} | اعتبار: {verification}",
             f"ناشر: {source} | انتشار: {_published_at(item)}",
