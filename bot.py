@@ -2469,12 +2469,13 @@ def _news_clean_text(value, limit=1200):
 
 # Only standard crypto asset tickers may remain in Latin script in a Persian
 # headline. Company names, publisher labels, and RSS metadata must be Persian.
-NEWS_HEADLINE_VALIDATION_VERSION = 9
+NEWS_HEADLINE_VALIDATION_VERSION = 10
 
 
-# Use a direct FreeAI model ID for requests that need reasoning.enabled=False.
-# FreeAI only forwards that control to compatible direct model routes.
+# Keep Nemotron as the primary free news model. Use Beam only as a one-shot
+# recovery route when the primary model returns text rejected by the Persian guard.
 FREEAI_NEWS_MODEL = "cheaperinference/nemotron-3.5-lightning-free"
+FREEAI_NEWS_REPAIR_MODEL = "cheaperinference/beam-contributor"
 
 NEWS_ALLOWED_HEADLINE_TICKERS = {
     "SOL", "BTC", "ETH", "BNB", "XRP", "ADA", "DOGE", "TON",
@@ -2483,10 +2484,11 @@ NEWS_ALLOWED_HEADLINE_TICKERS = {
 
 
 def _news_persian_headline_rejection(value):
-    """Return a safe rejection reason and offending Latin fragments, if any."""
+    """Reject Latin fragments and letters from non-Persian/non-Arabic scripts."""
     title = _news_clean_text(value, 220)
-    if not title or not re.search(r"[\u0600-\u06FF]", title):
+    if not title or not re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", title):
         return "missing_persian_script", []
+
     latin_tokens = re.findall(r"[A-Za-z\u00C0-\u024F][A-Za-z0-9_\-\u00C0-\u024F]*", title)
     invalid_tokens = [
         token for token in latin_tokens
@@ -2494,6 +2496,18 @@ def _news_persian_headline_rejection(value):
     ]
     if invalid_tokens:
         return "latin_fragments", invalid_tokens[:8]
+
+    allowed_ranges = (
+        (0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF),
+        (0xFB50, 0xFDFF), (0xFE70, 0xFEFF),
+    )
+    for char in title:
+        if not char.isalpha():
+            continue
+        codepoint = ord(char)
+        if codepoint < 128 or any(start <= codepoint <= end for start, end in allowed_ranges):
+            continue
+        return "foreign_script", []
     return "", []
 
 
@@ -3153,10 +3167,14 @@ def _translate_news_headlines(items, max_items=5):
                         "تیتر اصلی:\n" + source_title
                         + "\nپیش‌نویس نامعتبر:\n" + title_fa
                     )
+                    repair_options = {
+                        **translation_options,
+                        "model_override": FREEAI_NEWS_REPAIR_MODEL,
+                    }
                     retry_raw = complete_ai_text(
                         repair_instructions,
                         [{"role": "user", "content": repair_input}],
-                        **translation_options,
+                        **repair_options,
                     )
                     retry_title = _plain_headline(retry_raw)
                     retry_reason, retry_tokens = _news_persian_headline_rejection(retry_title)
@@ -4332,13 +4350,60 @@ def _generate_ai_news_report(news_context):
         **completion_options,
     )
     quality = inspect_persian_news_analysis(answer)
-    if not quality["valid"]:
+    if not quality["valid"] and config["provider"] == "freeai":
         logger.warning(
             "news_ai_digest_quality_rejected reason=%s unexpected_tokens=%s persian_letters=%s",
             quality["reason"],
             ",".join(quality["unexpected_tokens"])[:120] or "none",
             quality["persian_letters"],
         )
+        repair_instructions = (
+            "متن قبلی به دلیل وجود نویسه یا واژه غیر فارسی نامعتبر است. "
+            "بر اساس شواهد RSS داده‌شده، برداشت را از نو و فقط به فارسی روان بنویس. "
+            "خروجی باید دقیقاً دو یا سه بند کوتاه و پیوسته باشد؛ هیچ تیتر، فهرست، عدد، "
+            "درصد، تاریخ، نام لاتین یا نویسه‌ای از خط نوشتاری دیگر نداشته باشد. "
+            "فقط نمادهای بزرگ SOL، BTC، ETH، BNB، XRP، USDT و USDC مجازند. "
+            "معنا و میزان عدم قطعیت را حفظ کن، ادعای تازه نساز و سیگنال معامله نده."
+        )
+        repair_message = (
+            "شواهد اصلی RSS:\n" + user_message
+            + "\n\nپیش‌نویس نامعتبر قبلی؛ فقط برای بازنویسی زبانی و حفظ معنای محتاطانه:\n"
+            + str(answer).strip()
+        )
+        repair_options = {
+            **completion_options,
+            "model_override": FREEAI_NEWS_REPAIR_MODEL,
+            "max_output_tokens": 1200,
+        }
+        try:
+            repaired_answer = complete_ai_text(
+                repair_instructions,
+                [{"role": "user", "content": repair_message}],
+                **repair_options,
+            )
+            repaired_quality = inspect_persian_news_analysis(repaired_answer)
+            if repaired_quality["valid"]:
+                answer = repaired_answer
+                quality = repaired_quality
+                logger.info(
+                    "news_ai_digest_repair_accepted model=%s persian_letters=%s",
+                    FREEAI_NEWS_REPAIR_MODEL,
+                    quality["persian_letters"],
+                )
+            else:
+                logger.warning(
+                    "news_ai_digest_repair_rejected reason=%s unexpected_tokens=%s persian_letters=%s",
+                    repaired_quality["reason"],
+                    ",".join(repaired_quality["unexpected_tokens"])[:120] or "none",
+                    repaired_quality["persian_letters"],
+                )
+        except Exception as repair_exc:
+            logger.warning(
+                "news_ai_digest_repair_failed error_type=%s",
+                type(repair_exc).__name__,
+            )
+
+    if not quality["valid"]:
         raise RuntimeError("AI_NEWS_REPORT_QUALITY_REJECTED")
 
     logger.info(
