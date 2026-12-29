@@ -4371,7 +4371,7 @@ def _generate_ai_news_report(news_context):
         # not assumed to be supported by the Auto router.
         completion_options.update({
             "model_override": FREEAI_NEWS_MODEL,
-            "reasoning_enabled": False,
+            "freeai_reasoning_effort": "none",
         })
     else:
         completion_options["reasoning_effort"] = AI_REASONING_EFFORT
@@ -4405,7 +4405,8 @@ def _generate_ai_news_report(news_context):
         repair_options = {
             **completion_options,
             "model_override": FREEAI_NEWS_REPAIR_MODEL,
-            "max_output_tokens": 1200,
+            "freeai_reasoning_effort": "none",
+            "max_output_tokens": 2048,
         }
         try:
             repaired_answer = complete_ai_text(
