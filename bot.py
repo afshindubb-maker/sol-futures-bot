@@ -71,6 +71,7 @@ from news_digest import (
     format_news_report,
     format_news_sources,
     inspect_persian_news_analysis,
+    inspect_persian_news_headline,
     select_news_items,
 )
 
@@ -2469,7 +2470,7 @@ def _news_clean_text(value, limit=1200):
 
 # Only standard crypto asset tickers may remain in Latin script in a Persian
 # headline. Company names, publisher labels, and RSS metadata must be Persian.
-NEWS_HEADLINE_VALIDATION_VERSION = 10
+NEWS_HEADLINE_VALIDATION_VERSION = 11
 
 
 # Keep Nemotron as the primary free news model. Use Beam only as a one-shot
@@ -2483,7 +2484,7 @@ NEWS_ALLOWED_HEADLINE_TICKERS = {
 }
 
 
-def _news_persian_headline_rejection(value):
+def _news_persian_headline_rejection(value, source_title=None):
     """Reject Latin fragments and letters from non-Persian/non-Arabic scripts."""
     title = _news_clean_text(value, 220)
     if not title or not re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", title):
@@ -2508,12 +2509,16 @@ def _news_persian_headline_rejection(value):
         if codepoint < 128 or any(start <= codepoint <= end for start, end in allowed_ranges):
             continue
         return "foreign_script", []
+    if source_title:
+        semantic = inspect_persian_news_headline(source_title, title)
+        if not semantic["valid"]:
+            return semantic["reason"], semantic["missing_terms"]
     return "", []
 
 
-def _news_is_valid_persian_headline(value):
-    """Reject mixed-language or contaminated titles instead of displaying them."""
-    reason, _ = _news_persian_headline_rejection(value)
+def _news_is_valid_persian_headline(value, source_title=None):
+    """Reject mixed-language, foreign-script, or meaning-corrupted headlines."""
+    reason, _ = _news_persian_headline_rejection(value, source_title)
     return not reason
 
 
@@ -2767,9 +2772,10 @@ def _news_deduplicate(items):
             # on every refresh and accepted Persian titles are not lost.
             if str(item.get("id") or "") == str(match.get("id") or ""):
                 cached_title_fa = item.get("title_fa", "")
-                if _news_is_valid_persian_headline(cached_title_fa):
-                    if not _news_is_valid_persian_headline(match.get("title_fa", "")):
+                if _news_is_valid_persian_headline(cached_title_fa, item.get("title")):
+                    if not _news_is_valid_persian_headline(match.get("title_fa", ""), match.get("title")):
                         match["title_fa"] = cached_title_fa
+                        match["title_fa_translation_version"] = item.get("title_fa_translation_version", 0)
                         match.pop("title_fa_rejected", None)
                         match.pop("title_fa_rejected_version", None)
                 elif item.get("title_fa_rejected"):
@@ -3093,9 +3099,26 @@ def _translate_news_headlines(items, max_items=5):
     candidates = [
         item for item in candidates
         if item.get("title_fa_rejected_version") != NEWS_HEADLINE_VALIDATION_VERSION
-        and not _news_is_valid_persian_headline(item.get("title_fa", ""))
+        and (
+            item.get("title_fa_translation_version") != NEWS_HEADLINE_VALIDATION_VERSION
+            or not _news_is_valid_persian_headline(item.get("title_fa", ""), item.get("title", ""))
+        )
     ]
-    candidates = candidates[:max(0, min(8, int(max_items)))]
+    # Give never-attempted headlines first chance. Old rejected or stale Persian
+    # translations remain eligible, but cannot occupy the entire refresh budget
+    # while newly arrived stories wait behind them.
+    fresh_candidates = [
+        item for item in candidates
+        if not item.get("title_fa")
+        and not item.get("title_fa_rejected")
+        and not item.get("title_fa_rejected_version")
+    ]
+    retry_candidates = [
+        item for item in candidates if item not in fresh_candidates
+    ]
+    candidates = (fresh_candidates + retry_candidates)[
+        :max(0, min(8, int(max_items)))
+    ]
     if not candidates:
         return 0
 
@@ -3107,6 +3130,10 @@ def _translate_news_headlines(items, max_items=5):
         "نام‌های خاص را با املای رایج فارسی و در غیر این صورت با آوانویسی فارسی بنویس. "
         "برای نمونه: Coinbase برابر کوین‌بیس، Bybit برابر بای‌بیت، Binance برابر بایننس، "
         "Solana برابر سولانا، Bitcoin برابر بیت‌کوین و Bloomberg برابر بلومبرگ است. "
+        "واژه‌های تخصصی را بر اساس معنا ترجمه کن، نه صرفاً آوانویسی: Lazarus Group برابر گروه لازاروس، "
+        "TraderTraitor برابر تریدر تریتور، hacking groups برابر گروه‌های هکری، Aave برابر آوه، "
+        "Bitget Wallet برابر کیف پول بیت‌گت، leveraged برابر اهرمی، و unwind یک موقعیت مالی برابر خروج یا بستن موقعیت است. "
+        "برای hacking از واژه سخت‌افزاری استفاده نکن و برای ETH نام اتریوم را به کار ببر. "
         "فقط نمادهای دارایی مانند SOL، BTC، ETH، BNB، XRP، USDT و USDC می‌توانند "
         "به صورت حروف لاتین بزرگ باقی بمانند. اصطلاحات عمومی و عنوان‌های شغلی را ترجمه کن. "
         "خلاصه‌سازی، تحلیل، حدس یا افزودن اطلاعات ممنوع است. اعداد، نفی و نسبت‌ها را دقیق "
@@ -3115,7 +3142,10 @@ def _translate_news_headlines(items, max_items=5):
     repair_instructions = (
         "پیش‌نویس ترجمه هنوز واژه یا نام لاتین دارد یا فارسی روان نیست. آن را به یک تیتر "
         "کامل و طبیعی فارسی بازنویسی کن. همه واژه‌های لاتین را با معادل فارسی یا آوانویسی "
-        "فارسی جایگزین کن؛ هیچ واژه لاتینی را عیناً باقی نگذار. فقط نمادهای دارایی بزرگ "
+        "فارسی جایگزین کن؛ هیچ واژه لاتینی را عیناً باقی نگذار. نام‌ها و اصطلاح‌های تخصصی را با معنای درست برگردان: "
+        "Lazarus Group یعنی گروه لازاروس، TraderTraitor یعنی تریدر تریتور، hacking groups یعنی گروه‌های هکری، "
+        "Aave یعنی آوه، Bitget Wallet یعنی کیف پول بیت‌گت، leveraged یعنی اهرمی، و unwind یعنی خروج یا بستن موقعیت. "
+        "برای hacking از واژه سخت‌افزاری استفاده نکن و ETH را اتریوم بنویس. فقط نمادهای دارایی بزرگ "
         "مانند SOL، BTC، ETH، BNB، XRP، USDT و USDC مجازند. معنی، اعداد، نفی و نسبت‌های "
         "تیتر اصلی را دقیق حفظ کن و چیزی اضافه نکن. فقط خود تیتر را در یک خط و بدون توضیح، "
         "نقل‌قول، قالب JSON یا کد برگردان."
@@ -3157,7 +3187,7 @@ def _translate_news_headlines(items, max_items=5):
                 **translation_options,
             )
             title_fa = _plain_headline(raw)
-            reason, invalid_tokens = _news_persian_headline_rejection(title_fa)
+            reason, invalid_tokens = _news_persian_headline_rejection(title_fa, source_title)
 
             # Retry only a response that failed the Persian-language validator.
             # Valid translations still use one request per headline.
@@ -3177,7 +3207,7 @@ def _translate_news_headlines(items, max_items=5):
                         **repair_options,
                     )
                     retry_title = _plain_headline(retry_raw)
-                    retry_reason, retry_tokens = _news_persian_headline_rejection(retry_title)
+                    retry_reason, retry_tokens = _news_persian_headline_rejection(retry_title, source_title)
                     if retry_title:
                         title_fa = retry_title
                         reason = retry_reason
@@ -3200,11 +3230,13 @@ def _translate_news_headlines(items, max_items=5):
 
         if title_fa and not reason:
             item["title_fa"] = title_fa
+            item["title_fa_translation_version"] = NEWS_HEADLINE_VALIDATION_VERSION
             item.pop("title_fa_rejected", None)
             item.pop("title_fa_rejected_version", None)
             translated += 1
         else:
             item.pop("title_fa", None)
+            item.pop("title_fa_translation_version", None)
             item["title_fa_rejected"] = True
             item["title_fa_rejected_version"] = NEWS_HEADLINE_VALIDATION_VERSION
             logger.warning(
@@ -3240,7 +3272,7 @@ def format_news_context(news_context, max_items=3):
     lines = []
     for item in selected:
         title_fa = _news_clean_text(item.get("title_fa", ""), 150)
-        if _news_is_valid_persian_headline(title_fa):
+        if _news_is_valid_persian_headline(title_fa, item.get("title", "")):
             lines.append(f"• {title_fa}")
     if not lines:
         return "• ترجمهٔ فارسی تیتر خبرها فعلاً در دسترس نیست.\n"
@@ -3273,7 +3305,7 @@ async def send_news_alerts(context: ContextTypes.DEFAULT_TYPE):
     sent_count = 0
     for item in candidates[:NEWS_ALERT_LIMIT_PER_REFRESH]:
         title_fa = _news_clean_text(item.get("title_fa", ""), 150)
-        if not _news_is_valid_persian_headline(title_fa):
+        if not _news_is_valid_persian_headline(title_fa, item.get("title", "")):
             continue
         message = f"• {title_fa}"
         delivered = False

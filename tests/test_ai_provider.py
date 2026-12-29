@@ -680,7 +680,7 @@ class AIProviderTests(unittest.TestCase):
 
         self.assertEqual(count, 1)
         self.assertNotIn("title_fa", items[0])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 10)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 11)
         self.assertEqual(complete.call_args_list[1].kwargs["model_override"], bot.FREEAI_NEWS_REPAIR_MODEL)
         self.assertEqual(items[1]["title_fa"], "ارتقای شبکه سولانا")
 
@@ -756,6 +756,57 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(complete.call_count, 1)
         self.assertEqual(items[-1]["title_fa"], "ارتقای شبکه سولانا")
 
+    def test_stale_rejected_headlines_are_retried_after_fresh_candidates(self):
+        item = {
+            "id": "stale-rejected",
+            "title": "Coinbase confirms security incident",
+            "title_fa_rejected": True,
+            "title_fa_rejected_version": 10,
+        }
+        replies = ["کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد"]
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", side_effect=replies) as complete, \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            count = bot._translate_news_headlines([item], max_items=1)
+
+        self.assertEqual(count, 1)
+        self.assertEqual(complete.call_count, 1)
+        self.assertEqual(item["title_fa"], "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد")
+
+    def test_semantically_wrong_persian_headline_triggers_beam_repair(self):
+        source = (
+            "Who are Lazarus Group and TraderTraitor? Inside North Korea's hacking groups"
+        )
+        items = [{
+            "id": "story-semantic-repair",
+            "title": source,
+            "title_fa": "گروه‌های سخت‌افزاری اوکوران و ترادرتایرات در کره شمالی",
+            "title_fa_translation_version": 10,
+        }]
+        repaired = "گروه لازاروس و تریدر تریتور؛ نگاهی به گروه‌های هکری کره شمالی"
+        replies = [
+            "گروه‌های سخت‌افزاری اوکوران و ترادرتایرات در کره شمالی",
+            repaired,
+        ]
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", side_effect=replies) as complete, \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            count = bot._translate_news_headlines(items)
+
+        self.assertEqual(count, 1)
+        self.assertEqual(complete.call_count, 2)
+        self.assertEqual(
+            complete.call_args_list[1].kwargs["model_override"],
+            bot.FREEAI_NEWS_REPAIR_MODEL,
+        )
+        self.assertEqual(items[0]["title_fa"], repaired)
+        self.assertEqual(
+            items[0]["title_fa_translation_version"],
+            bot.NEWS_HEADLINE_VALIDATION_VERSION,
+        )
+
     def test_news_headline_retry_repairs_latin_fragments(self):
         items = [{"id": "story-repair", "title": "Coinbase confirms security incident"}]
         replies = [
@@ -804,7 +855,7 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(second_count, 0)
         self.assertNotIn("title_fa", items[0])
         self.assertTrue(items[0]["title_fa_rejected"])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 10)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 11)
         self.assertEqual(complete.call_count, 2)
 
     def test_market_report_hides_mixed_language_cached_headline(self):
