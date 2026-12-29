@@ -89,6 +89,35 @@ class NewsDigestTests(unittest.TestCase):
         self.assertNotIn('"verification"', payload)
         self.assertNotIn('"news_bias"', payload)
 
+    def test_semantic_headline_guard_rejects_literal_or_mistranslated_terms(self):
+        from news_digest import inspect_persian_news_headline
+
+        lazarus_source = (
+            "Who are Lazarus Group and TraderTraitor? Inside North Korea's hacking groups"
+        )
+        bad_lazarus = "گروه‌های سخت‌افزاری اوکوران و ترادرتایرات در کره شمالی"
+        good_lazarus = "گروه لازاروس و تریدر تریتور؛ نگاهی به گروه‌های هکری کره شمالی"
+        self.assertFalse(inspect_persian_news_headline(lazarus_source, bad_lazarus)["valid"])
+        self.assertTrue(inspect_persian_news_headline(lazarus_source, good_lazarus)["valid"])
+
+        aave_source = "Aave proposal seeks to accelerate $477m leveraged ETH unwind"
+        bad_aave = "پیشنهاد آو وارد سریع کردن رونوشت میلیون ارث ایث"
+        good_aave = "پیشنهاد آوه برای تسریع خروج از موقعیت‌های اهرمی اتریوم"
+        self.assertFalse(inspect_persian_news_headline(aave_source, bad_aave)["valid"])
+        self.assertTrue(inspect_persian_news_headline(aave_source, good_aave)["valid"])
+
+    def test_report_hides_persian_but_semantically_wrong_headline(self):
+        from news_digest import format_news_report
+
+        article = dict(self.article)
+        article.update({
+            "title": "Aave proposal seeks to accelerate leveraged ETH unwind",
+            "title_fa": "پیشنهاد آو وارد سریع کردن رونوشت ارث ایث",
+        })
+        report = format_news_report(dict(self.context, items=[article]))
+        self.assertIn("ترجمهٔ فارسیِ تأییدشده برای این تیتر در دسترس نیست", report)
+        self.assertNotIn("آو وارد", report)
+
     def test_source_links_only_include_https_urls_and_persian_labels(self):
         unsafe = dict(self.article, url="javascript:alert(1)")
         sources = format_news_sources([self.article, unsafe])
