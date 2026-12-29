@@ -3104,7 +3104,21 @@ def _translate_news_headlines(items, max_items=5):
             or not _news_is_valid_persian_headline(item.get("title_fa", ""), item.get("title", ""))
         )
     ]
-    candidates = candidates[:max(0, min(8, int(max_items)))]
+    # Give never-attempted headlines first chance. Old rejected or stale Persian
+    # translations remain eligible, but cannot occupy the entire refresh budget
+    # while newly arrived stories wait behind them.
+    fresh_candidates = [
+        item for item in candidates
+        if not item.get("title_fa")
+        and not item.get("title_fa_rejected")
+        and not item.get("title_fa_rejected_version")
+    ]
+    retry_candidates = [
+        item for item in candidates if item not in fresh_candidates
+    ]
+    candidates = (fresh_candidates + retry_candidates)[
+        :max(0, min(8, int(max_items)))
+    ]
     if not candidates:
         return 0
 
