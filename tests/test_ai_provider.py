@@ -585,17 +585,25 @@ class AIProviderTests(unittest.TestCase):
             "url": "https://cointelegraph.com/example",
         }]
         context = {"fresh": True, "items": items}
+        valid_narrative = (
+            "با توجه به گزیده‌های موجود، این رویدادها بیشتر نشان‌دهندهٔ ریسک امنیتی در بخشی "
+            "از بازار رمزارز هستند و به‌تنهایی ارتباط مستقیمی با سولانا را ثابت نمی‌کنند. "
+            "اثر احتمالی بر SOL می‌تواند از مسیر کاهش اعتماد و افزایش احتیاط معامله‌گران "
+            "باشد، اما برای نسبت دادن فشار مشخص به این دارایی شواهد کافی در دست نیست."
+        )
         with patch("bot.select_news_items", return_value=items), \
              patch("bot.get_provider_config", return_value={"api_key": "test-key", "provider": "freeai"}), \
-             patch("bot.complete_ai_text", return_value="گزارش آزمایشی فارسی") as complete:
+             patch("bot.complete_ai_text", return_value=valid_narrative) as complete:
             report = bot._generate_ai_news_report(context)
 
         self.assertIs(complete.call_args.kwargs["reasoning_enabled"], False)
         self.assertEqual(complete.call_args.kwargs["model_override"], bot.FREEAI_NEWS_MODEL)
         self.assertNotIn("reasoning_effort", complete.call_args.kwargs)
         self.assertEqual(complete.call_args.kwargs["max_output_tokens"], 2048)
-        self.assertIn("گزارش آزمایشی فارسی", report)
+        self.assertIn("🧠 برداشت تحلیلی هوشمند", report)
+        self.assertIn(valid_narrative, report)
         self.assertIn("cointelegraph.com/example", report)
+        self.assertNotIn("Solana network update", report)
 
     def test_news_headlines_are_sent_to_freeai_one_at_a_time(self):
         items = [
@@ -628,7 +636,7 @@ class AIProviderTests(unittest.TestCase):
 
         self.assertEqual(count, 1)
         self.assertNotIn("title_fa", items[0])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 8)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 9)
         self.assertEqual(items[1]["title_fa"], "ارتقای شبکه سولانا")
 
     def test_news_deduplicate_preserves_rejected_state_for_same_article(self):
@@ -684,7 +692,7 @@ class AIProviderTests(unittest.TestCase):
                 "id": f"rejected-{index}",
                 "title": f"Previously rejected headline {index}",
                 "title_fa_rejected": True,
-                "title_fa_rejected_version": 8,
+                "title_fa_rejected_version": 9,
             }
             for index in range(5)
         ]
@@ -751,7 +759,7 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(second_count, 0)
         self.assertNotIn("title_fa", items[0])
         self.assertTrue(items[0]["title_fa_rejected"])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 8)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 9)
         self.assertEqual(complete.call_count, 2)
 
     def test_market_report_hides_mixed_language_cached_headline(self):
