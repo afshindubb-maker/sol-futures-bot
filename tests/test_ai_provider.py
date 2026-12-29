@@ -583,8 +583,16 @@ class AIProviderTests(unittest.TestCase):
             "source_name": "Cointelegraph",
             "source_domain": "cointelegraph.com",
             "url": "https://cointelegraph.com/example",
+            "entity": "CRYPTO_MARKET",
+            "category": "SECURITY",
+            "severity": "HIGH",
+            "sentiment": "BEARISH",
+            "verification": "SINGLE_SOURCE",
+            "relevance": "CRYPTO_SECURITY",
+            "source_trust": "PUBLISHER",
+            "published_ts": 1798536000,
         }]
-        context = {"fresh": True, "items": items}
+        context = {"fresh": True, "healthy_sources": 6, "items": items}
         valid_narrative = (
             "با توجه به گزیده‌های موجود، این رویدادها بیشتر نشان‌دهندهٔ ریسک امنیتی در بخشی "
             "از بازار رمزارز هستند و به‌تنهایی ارتباط مستقیمی با سولانا را ثابت نمی‌کنند. "
