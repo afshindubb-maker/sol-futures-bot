@@ -88,6 +88,36 @@ class AIProviderTests(unittest.TestCase):
         self.assertTrue(kwargs["stream"])
         self.assertTrue(kwargs["json"]["stream"])
 
+    @patch.dict(os.environ, {
+        "AI_PROVIDER": "freeai",
+        "FREEAI_API_KEY": "fai_test_token",
+        "FREEAI_MODEL": "auto/chat:free",
+    }, clear=True)
+    @patch("ai_provider.requests.post")
+    def test_direct_freeai_model_accepts_explicit_no_reasoning_effort(self, post):
+        response = Mock()
+        response.status_code = 200
+        response.iter_lines.return_value = iter([
+            'data: {"choices":[{"delta":{"content":"پاسخ کوتاه"},"finish_reason":"stop"}]}',
+            "data: [DONE]",
+        ])
+        post.return_value = response
+
+        answer = ai_provider.complete_text(
+            "دستور سیستم",
+            [{"role": "user", "content": "خلاصه کن"}],
+            model_override="cheaperinference/beam-contributor",
+            max_output_tokens=2048,
+            freeai_reasoning_effort="none",
+        )
+
+        self.assertEqual(answer, "پاسخ کوتاه")
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["model"], "cheaperinference/beam-contributor")
+        self.assertEqual(payload["reasoning"], {"effort": "none"})
+        self.assertNotIn("reasoning_enabled", payload)
+        self.assertNotIn("reasoning_effort", payload)
+
     @patch("bot.get_news_context")
     def test_ai_context_uses_explicit_scores_and_display_precision(self, get_news_context):
         get_news_context.return_value = {
@@ -604,9 +634,9 @@ class AIProviderTests(unittest.TestCase):
              patch("bot.complete_ai_text", return_value=valid_narrative) as complete:
             report = bot._generate_ai_news_report(context)
 
-        self.assertIs(complete.call_args.kwargs["reasoning_enabled"], False)
+        self.assertEqual(complete.call_args.kwargs["freeai_reasoning_effort"], "none")
         self.assertEqual(complete.call_args.kwargs["model_override"], bot.FREEAI_NEWS_MODEL)
-        self.assertNotIn("reasoning_effort", complete.call_args.kwargs)
+        self.assertNotIn("reasoning_enabled", complete.call_args.kwargs)
         self.assertEqual(complete.call_args.kwargs["max_output_tokens"], 2048)
         self.assertIn("🧠 برداشت تحلیلی هوشمند", report)
         self.assertIn(valid_narrative, report)
@@ -645,7 +675,8 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(complete.call_count, 2)
         self.assertEqual(complete.call_args_list[0].kwargs["model_override"], bot.FREEAI_NEWS_MODEL)
         self.assertEqual(complete.call_args_list[1].kwargs["model_override"], bot.FREEAI_NEWS_REPAIR_MODEL)
-        self.assertIs(complete.call_args_list[1].kwargs["reasoning_enabled"], False)
+        self.assertEqual(complete.call_args_list[1].kwargs["freeai_reasoning_effort"], "none")
+        self.assertEqual(complete.call_args_list[1].kwargs["max_output_tokens"], 2048)
         self.assertIn("🧠 برداشت تحلیلی هوشمند", report)
         self.assertIn(valid_narrative, report)
 
