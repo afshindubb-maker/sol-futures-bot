@@ -613,6 +613,42 @@ class AIProviderTests(unittest.TestCase):
         self.assertIn("cointelegraph.com/example", report)
         self.assertNotIn("Solana network update", report)
 
+    def test_news_ai_report_uses_beam_repair_after_invalid_primary_output(self):
+        items = [{
+            "title": "Solana network update",
+            "summary": "The network update reached its next stage.",
+            "source_name": "Cointelegraph",
+            "source_domain": "cointelegraph.com",
+            "url": "https://cointelegraph.com/example",
+            "entity": "CRYPTO_MARKET",
+            "category": "SECURITY",
+            "severity": "HIGH",
+            "sentiment": "BEARISH",
+            "verification": "SINGLE_SOURCE",
+            "relevance": "CRYPTO_SECURITY",
+            "source_trust": "PUBLISHER",
+            "published_ts": 1798536000,
+        }]
+        context = {"fresh": True, "healthy_sources": 6, "items": items}
+        invalid_narrative = "بازار ممکن است محتاط شود؛ рынок remains uncertain."
+        valid_narrative = (
+            "با توجه به گزیده‌های موجود، این رویدادها بیشتر نشان‌دهندهٔ ریسک امنیتی در بخشی "
+            "از بازار رمزارز هستند و به‌تنهایی ارتباط مستقیمی با سولانا را ثابت نمی‌کنند. "
+            "اثر احتمالی بر SOL می‌تواند از مسیر کاهش اعتماد و افزایش احتیاط معامله‌گران "
+            "باشد، اما برای نسبت دادن فشار مشخص به این دارایی شواهد کافی در دست نیست."
+        )
+        with patch("bot.select_news_items", return_value=items), \
+             patch("bot.get_provider_config", return_value={"api_key": "test-key", "provider": "freeai"}), \
+             patch("bot.complete_ai_text", side_effect=[invalid_narrative, valid_narrative]) as complete:
+            report = bot._generate_ai_news_report(context)
+
+        self.assertEqual(complete.call_count, 2)
+        self.assertEqual(complete.call_args_list[0].kwargs["model_override"], bot.FREEAI_NEWS_MODEL)
+        self.assertEqual(complete.call_args_list[1].kwargs["model_override"], bot.FREEAI_NEWS_REPAIR_MODEL)
+        self.assertIs(complete.call_args_list[1].kwargs["reasoning_enabled"], False)
+        self.assertIn("🧠 برداشت تحلیلی هوشمند", report)
+        self.assertIn(valid_narrative, report)
+
     def test_news_headlines_are_sent_to_freeai_one_at_a_time(self):
         items = [
             {"id": "story-a", "title": "Bitcoin market rises"},
@@ -639,12 +675,13 @@ class AIProviderTests(unittest.TestCase):
             "گزارش شرکت slowed",
             "ارتقای شبکه سولانا",
         ]
-        with patch("bot.is_ai_configured", return_value=True), patch("bot.complete_ai_text", side_effect=replies), patch("bot._news_is_displayable", return_value=True), patch("bot._news_display_rank", return_value=1):
+        with patch("bot.is_ai_configured", return_value=True), patch("bot.complete_ai_text", side_effect=replies) as complete, patch("bot._news_is_displayable", return_value=True), patch("bot._news_display_rank", return_value=1):
             count = bot._translate_news_headlines(items, max_items=2)
 
         self.assertEqual(count, 1)
         self.assertNotIn("title_fa", items[0])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 9)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 10)
+        self.assertEqual(complete.call_args_list[1].kwargs["model_override"], bot.FREEAI_NEWS_REPAIR_MODEL)
         self.assertEqual(items[1]["title_fa"], "ارتقای شبکه سولانا")
 
     def test_news_deduplicate_preserves_rejected_state_for_same_article(self):
@@ -785,6 +822,9 @@ class AIProviderTests(unittest.TestCase):
         self.assertIn("ترجمهٔ فارسی تیتر خبرها فعلاً در دسترس نیست", message)
         self.assertNotIn("Yahoo_fn", message)
         self.assertNotIn("کوین‌بیس مورد حمله قرار گرفت", message)
+
+    def test_persian_headline_validator_rejects_foreign_scripts(self):
+        self.assertFalse(bot._news_is_valid_persian_headline("بازار رمزارز در حال بررسی است؛ рынок"))
 
     def test_persian_headline_validator_allows_only_asset_tickers_in_latin(self):
         self.assertTrue(bot._news_is_valid_persian_headline("افزایش قیمت SOL در بازار رمزارز"))
