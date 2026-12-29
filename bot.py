@@ -4367,8 +4367,9 @@ def _generate_ai_news_report(news_context):
         "use_web_search": False,
     }
     if config["provider"] == "freeai":
-        # reasoning.enabled is forwarded on compatible direct model routes,
-        # not assumed to be supported by the Auto router.
+        # Direct FreeAI models accept a portable reasoning-effort control.
+        # Request no internal reasoning so the output budget remains available
+        # for the user-visible Persian narrative.
         completion_options.update({
             "model_override": FREEAI_NEWS_MODEL,
             "freeai_reasoning_effort": "none",
