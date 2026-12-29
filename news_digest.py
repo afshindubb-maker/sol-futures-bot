@@ -150,6 +150,79 @@ def inspect_persian_news_analysis(value: Any) -> dict[str, Any]:
     return {"valid": True, "reason": "", "unexpected_tokens": [], "persian_letters": persian_letters}
 
 
+def inspect_persian_news_headline(source_title: Any, translated_title: Any) -> dict[str, Any]:
+    """Validate Persian script and key meaning anchors for high-risk crypto terms.
+
+    This is deliberately a conservative guard for recurring proper names and
+    technical phrases. It does not attempt to judge general translation style.
+    """
+    translated = _clean(translated_title, 220)
+    if not _is_persian_text(translated):
+        return {"valid": False, "reason": "invalid_persian_script", "missing_terms": []}
+
+    source = _clean(source_title, 320).casefold()
+    normalized = unicodedata.normalize("NFKC", translated)
+    normalized = normalized.replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+    normalized = re.sub(r"\s+", " ", normalized).casefold()
+    compact_source = re.sub(r"[^a-z0-9]+", " ", source).strip()
+    compact_translated = re.sub(r"\s+", " ", normalized).strip()
+    missing: list[str] = []
+
+    def require(label: str, *markers: str) -> None:
+        if not any(marker in compact_translated for marker in markers):
+            missing.append(label)
+
+    if "lazarus" in source:
+        require("Lazarus", "لازاروس")
+    if "tradertraitor" in source.replace(" ", "") or "trader traitor" in source:
+        if "تریدر" not in compact_translated or not any(
+            marker in compact_translated for marker in ("تریتور", "تریتر")
+        ):
+            missing.append("TraderTraitor")
+    if re.search(r"\bhacking groups?\b", source):
+        require("hacking_group", "هکر", "هکری", "هک", "نفوذگر", "نفوذ", "سایبری")
+    if "north korea" in source:
+        require("North_Korea", "کره شمالی")
+    if re.search(r"\baave\b", source):
+        require("Aave", "آوه", "آوی")
+    if re.search(r"\bunwind\b", source):
+        require("unwind", "خروج", "تسویه", "بستن", "کاهش", "سبک سازی", "تصفیه")
+    if re.search(r"\bleveraged\b", source):
+        require("leveraged", "اهرم")
+    if re.search(r"\b(?:ethereum|eth)\b", source):
+        has_eth_ticker = bool(re.search(r"(?<![A-Za-z])ETH(?![A-Za-z])", translated))
+        if "اتریوم" not in compact_translated and not has_eth_ticker:
+            missing.append("Ethereum")
+    if "bitget" in source:
+        require("Bitget", "بیتگت", "بیت گت")
+    if re.search(r"\bwallet\b", source):
+        require("wallet", "کیف پول")
+    if "coinbase" in source:
+        require("Coinbase", "کوین بیس", "کوین‌بیس")
+    if "bitok" in source:
+        require("BitOK", "بیت اوکی", "بیتاوکی")
+    if re.search(r"\bhacker\b", source):
+        require("hacker", "هکر", "مهاجم", "نفوذگر")
+    if re.search(r"\bprobed\b", source):
+        require("probed", "بررسی", "کاوش", "رصد", "زیر نظر")
+    if "crypto exchanges" in source:
+        require("crypto_exchanges", "صرافی")
+    if re.search(r"\bfake\b", source):
+        require("fake", "جعلی", "تقلبی")
+    if re.search(r"\bai agents?\b", source):
+        require("AI_agent", "عامل", "ایجنت")
+    if re.search(r"\bbreach\b", source):
+        require("breach", "نشت", "نفوذ", "رخداد امنیتی", "نقض امنیت")
+    if re.search(r"\bdenies?\b", source):
+        require("denies", "رد", "تکذیب")
+
+    return {
+        "valid": not missing,
+        "reason": "semantic_mismatch" if missing else "",
+        "missing_terms": missing,
+    }
+
+
 def _fa_digits(value: Any) -> str:
     return str(value).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
 
@@ -177,7 +250,7 @@ def _publisher_fa(item: dict[str, Any]) -> str:
 
 def _display_title_fa(item: dict[str, Any]) -> str:
     title = item.get("title_fa")
-    if _is_persian_text(title):
+    if inspect_persian_news_headline(item.get("title", ""), title)["valid"]:
         return _clean(title, 220)
     return "ترجمهٔ فارسیِ تأییدشده برای این تیتر در دسترس نیست."
 
