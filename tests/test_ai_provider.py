@@ -737,7 +737,7 @@ class AIProviderTests(unittest.TestCase):
                 "id": f"rejected-{index}",
                 "title": f"Previously rejected headline {index}",
                 "title_fa_rejected": True,
-                "title_fa_rejected_version": 9,
+                "title_fa_rejected_version": 10,
             }
             for index in range(5)
         ]
@@ -804,7 +804,7 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(second_count, 0)
         self.assertNotIn("title_fa", items[0])
         self.assertTrue(items[0]["title_fa_rejected"])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 9)
+        self.assertEqual(items[0]["title_fa_rejected_version"], 10)
         self.assertEqual(complete.call_count, 2)
 
     def test_market_report_hides_mixed_language_cached_headline(self):
@@ -822,6 +822,9 @@ class AIProviderTests(unittest.TestCase):
         self.assertIn("ترجمهٔ فارسی تیتر خبرها فعلاً در دسترس نیست", message)
         self.assertNotIn("Yahoo_fn", message)
         self.assertNotIn("کوین‌بیس مورد حمله قرار گرفت", message)
+
+    def test_persian_headline_validator_rejects_foreign_scripts(self):
+        self.assertFalse(bot._news_is_valid_persian_headline("بازار رمزارز در حال بررسی است؛ рынок"))
 
     def test_persian_headline_validator_rejects_foreign_scripts(self):
         self.assertFalse(bot._news_is_valid_persian_headline("بازار رمزارز در حال بررسی است؛ рынок"))
