@@ -54,7 +54,11 @@ class NewsDigestTests(unittest.TestCase):
         self.assertIn("متن کامل صفحه خبر را واکشی نمی‌کند", report)
 
     def test_report_never_falls_back_to_untranslated_english_fields(self):
-        report = format_news_report(self.context)
+        untranslated = dict(self.article)
+        untranslated.pop("title_fa")
+        untranslated.pop("summary_fa")
+        context = dict(self.context, items=[untranslated])
+        report = format_news_report(context)
 
         self.assertIn("ترجمهٔ فارسیِ تأییدشده برای این تیتر در دسترس نیست", report)
         self.assertIn("خلاصهٔ فارسیِ تأییدشده در فید موجود نیست", report)
