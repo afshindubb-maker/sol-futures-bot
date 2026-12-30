@@ -1,4 +1,8 @@
+import csv
+import os
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import bot
 
@@ -223,6 +227,86 @@ class EntryGateTests(unittest.TestCase):
         self.assertTrue(bot._should_block_entry_for_news(context, "LONG"))
         self.assertTrue(bot._should_block_entry_for_news(context, "SHORT"))
         self.assertFalse(bot._should_block_entry_for_news(context, "NO TRADE"))
+
+
+class DiagnosticsCsvMigrationTests(unittest.TestCase):
+    def test_save_diagnostics_migrates_legacy_header_and_mixed_rows(self):
+        news_fields = {
+            "news_fresh",
+            "news_healthy_sources",
+            "news_recent_count",
+            "news_verified_bias",
+            "news_verified_high_count",
+            "news_verified_security_risk",
+            "news_verified_security_risk_count",
+            "news_block_entries",
+            "news_block_entry",
+            "news_block_reason",
+        }
+        legacy_fields = [
+            field for field in bot.DIAGNOSTICS_FIELDS
+            if field not in news_fields
+        ]
+
+        with tempfile.TemporaryDirectory() as directory:
+            diagnostics_path = os.path.join(directory, "analysis_diagnostics.csv")
+            with open(
+                diagnostics_path,
+                "w",
+                newline="",
+                encoding="utf-8-sig",
+            ) as csv_file:
+                writer = csv.DictWriter(csv_file, fieldnames=legacy_fields)
+                writer.writeheader()
+                writer.writerow({
+                    "time": "2026-12-29T10:00:00+00:00",
+                    "direction": "WAIT_NEWS",
+                    "long_score": "4",
+                })
+
+                # Simulate rows already appended by the expanded writer while
+                # the persistent CSV still has its legacy header.
+                csv_writer = csv.writer(csv_file)
+                current_row = {
+                    "time": "2026-12-30T13:42:57+00:00",
+                    "direction": "NO TRADE",
+                    "news_fresh": "True",
+                    "news_healthy_sources": "6",
+                    "news_block_entry": "False",
+                    "news_block_reason": "",
+                    "long_score": "2",
+                }
+                csv_writer.writerow([
+                    current_row.get(field, "")
+                    for field in bot.DIAGNOSTICS_FIELDS
+                ])
+
+            with patch.object(bot, "DIAGNOSTICS_FILE", diagnostics_path):
+                bot.save_diagnostics({
+                    "direction": "NO TRADE",
+                    "technical_direction": "NO TRADE",
+                    "signal_confluence": {"status": "NOT_APPLICABLE"},
+                })
+
+            with open(
+                diagnostics_path,
+                "r",
+                newline="",
+                encoding="utf-8-sig",
+            ) as csv_file:
+                reader = csv.DictReader(csv_file)
+                migrated_rows = list(reader)
+                self.assertEqual(reader.fieldnames, bot.DIAGNOSTICS_FIELDS)
+
+            self.assertEqual(len(migrated_rows), 3)
+            self.assertEqual(migrated_rows[0]["direction"], "WAIT_NEWS")
+            self.assertEqual(migrated_rows[0]["long_score"], "4")
+            self.assertEqual(migrated_rows[0]["news_fresh"], "")
+            self.assertEqual(migrated_rows[1]["direction"], "NO TRADE")
+            self.assertEqual(migrated_rows[1]["news_fresh"], "True")
+            self.assertEqual(migrated_rows[1]["news_healthy_sources"], "6")
+            self.assertEqual(migrated_rows[1]["news_block_entry"], "False")
+            self.assertEqual(migrated_rows[2]["direction"], "NO TRADE")
 
 
 if __name__ == "__main__":
