@@ -203,6 +203,27 @@ class EntryGateTests(unittest.TestCase):
             "secret_terms": ["seed phrase"],
         }))
 
+    def test_opposing_verified_news_is_a_vote_not_a_second_hard_veto(self):
+        context = {
+            "fresh": True,
+            "block_entries": False,
+            "verified_directional_count": 2,
+            "verified_bias": "BEARISH",
+        }
+        self.assertFalse(bot._should_block_entry_for_news(context, "LONG"))
+        self.assertFalse(bot._should_block_entry_for_news(context, "SHORT"))
+
+    def test_stale_news_still_fails_closed_for_directional_candidates(self):
+        context = {
+            "fresh": False,
+            "block_entries": True,
+            "verified_directional_count": 0,
+            "verified_bias": "NEUTRAL",
+        }
+        self.assertTrue(bot._should_block_entry_for_news(context, "LONG"))
+        self.assertTrue(bot._should_block_entry_for_news(context, "SHORT"))
+        self.assertFalse(bot._should_block_entry_for_news(context, "NO TRADE"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
