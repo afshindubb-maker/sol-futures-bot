@@ -932,8 +932,43 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=2):
     opposing = [
         name for name, state in raw_scores.items() if state == "OPPOSE"
     ]
-    support_weight = sum(weights[name] for name in supporting)
-    opposition_weight = sum(weights[name] for name in opposing)
+
+    # STRUCTURE and ICT/SMC are both derived from price-action candles.
+    # Combine them into one family for both group counts and weighted index.
+    price_action_states = {
+        raw_scores.get("STRUCTURE", "UNKNOWN"),
+        raw_scores.get("ICT_SMC", "UNKNOWN"),
+    }
+    if "SUPPORT" in price_action_states and "OPPOSE" in price_action_states:
+        price_action_state = "NEUTRAL"
+    elif "SUPPORT" in price_action_states:
+        price_action_state = "SUPPORT"
+    elif "OPPOSE" in price_action_states:
+        price_action_state = "OPPOSE"
+    elif price_action_states == {"UNKNOWN"}:
+        price_action_state = "UNKNOWN"
+    else:
+        price_action_state = "NEUTRAL"
+
+    family_weights = {
+        "PRICE_ACTION": max(weights["STRUCTURE"], weights["ICT_SMC"]),
+        "VOLUME_NDS": weights["VOLUME_NDS"],
+        "ORDER_FLOW": weights["ORDER_FLOW"],
+        "BTC": weights["BTC"],
+        "NEWS": weights["NEWS"],
+    }
+    family_states = {"PRICE_ACTION": price_action_state}
+    for family in ("VOLUME_NDS", "ORDER_FLOW", "BTC", "NEWS"):
+        family_states[family] = raw_scores.get(family, "UNKNOWN")
+
+    supporting_families = [
+        name for name, state in family_states.items() if state == "SUPPORT"
+    ]
+    opposing_families = [
+        name for name, state in family_states.items() if state == "OPPOSE"
+    ]
+    support_weight = sum(family_weights[name] for name in supporting_families)
+    opposition_weight = sum(family_weights[name] for name in opposing_families)
     total_weight = support_weight + opposition_weight
     index = (
         round(100.0 * support_weight / total_weight, 1)
@@ -941,19 +976,7 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=2):
     )
 
     reasons = []
-    structure_or_ict_confirmed = (
-        raw_scores.get("STRUCTURE") == "SUPPORT"
-        or raw_scores.get("ICT_SMC") == "SUPPORT"
-    )
-    # STRUCTURE and ICT/SMC are both derived from price-action candles.
-    # Count them as one family so correlated evidence cannot satisfy the
-    # minimum number of independent supporting families by itself.
-    supporting_families = (
-        ["PRICE_ACTION"] if structure_or_ict_confirmed else []
-    )
-    for family in ("VOLUME_NDS", "ORDER_FLOW", "BTC", "NEWS"):
-        if raw_scores.get(family) == "SUPPORT":
-            supporting_families.append(family)
+    structure_or_ict_confirmed = price_action_state == "SUPPORT"
 
     if not structure_or_ict_confirmed:
         reasons.append(
@@ -967,8 +990,8 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=2):
         reasons.append(
             f"تعداد خانواده‌های مستقل تأییدکننده {len(supporting_families)} است؛ حداقل لازم {int(min_support_groups)} خانواده است."
         )
-    if len(opposing) > 1:
-        reasons.append("تعارض بین چند گروه مستقل بازار زیاد است.")
+    if len(opposing_families) > 1:
+        reasons.append("تعارض بین چند خانوادهٔ مستقل بازار زیاد است.")
     if index is None or index < 60.0:
         reasons.append("شاخص هم‌گرایی جهت‌دار به حداقل ۶۰ از ۱۰۰ نرسیده است.")
 
@@ -976,7 +999,7 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=2):
         structure_or_ict_confirmed
         and raw_scores.get("ORDER_FLOW") != "OPPOSE"
         and len(supporting_families) >= int(min_support_groups)
-        and len(opposing) <= 1
+        and len(opposing_families) <= 1
         and index is not None
         and index >= 60.0
     )
@@ -986,6 +1009,8 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=2):
         "confluence_index": index,
         "supporting_groups": supporting,
         "supporting_families": supporting_families,
+        "opposing_families": opposing_families,
+        "family_states": family_states,
         "opposing_groups": opposing,
         "groups": groups,
         "support_weight": round(support_weight, 3),
