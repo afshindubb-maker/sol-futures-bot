@@ -124,9 +124,10 @@ class SignalConfluenceTests(unittest.TestCase):
 
     def test_fvg_without_confirmed_ict_confluence_is_not_enough(self):
         data = valid_intelligence("LONG")
-        for timeframe in ("5m", "15m"):
+        for timeframe in ("5m", "15m", "1h"):
             features = data["price_action"][timeframe]
             features.update({
+                "structure_bias": "UNKNOWN",
                 "bos": "NONE",
                 "choch": "NONE",
                 "sweep": "NONE",
@@ -137,9 +138,22 @@ class SignalConfluenceTests(unittest.TestCase):
                 "premium_discount": "EQUILIBRIUM",
                 "fvg": "BULLISH" if timeframe == "5m" else "NONE",
             })
+        for timeframe in ("5m", "15m"):
+            data["volume_pressure"][timeframe].update({
+                "no_supply_heuristic": False,
+                "no_demand_heuristic": False,
+                "wide_range_high_volume": False,
+            })
+        data["order_flow"]["recent_trade_count"] = 4
+        data["existing_context"]["btc_market_context"] = {
+            "bias": "MIXED", "sol_alignment": "NO_SOL_DIRECTION"
+        }
+        data["existing_context"]["news_verified_bias"] = "NEUTRAL"
+
         result = evaluate_signal_confluence(data, "LONG")
         self.assertEqual(result["status"], "WAIT")
         self.assertNotEqual(result["groups"]["ICT_SMC"]["status"], "SUPPORT")
+        self.assertEqual(result["supporting_groups"], [])
 
     def test_one_sided_order_flow_disagreement_is_neutral_not_a_veto(self):
         data = valid_intelligence("LONG")
