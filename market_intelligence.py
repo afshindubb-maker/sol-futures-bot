@@ -639,7 +639,7 @@ def _directional_group(score, threshold=0.01):
     return "NEUTRAL"
 
 
-def evaluate_signal_confluence(intelligence, direction, min_support_groups=3):
+def evaluate_signal_confluence(intelligence, direction, min_support_groups=2):
     """Gate a base SOL entry with independent ICT/SMC, volume, flow and context groups.
 
     The output is a confluence index, never a calibrated win probability.
@@ -932,8 +932,43 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=3):
     opposing = [
         name for name, state in raw_scores.items() if state == "OPPOSE"
     ]
-    support_weight = sum(weights[name] for name in supporting)
-    opposition_weight = sum(weights[name] for name in opposing)
+
+    # STRUCTURE and ICT/SMC are both derived from price-action candles.
+    # Combine them into one family for both group counts and weighted index.
+    price_action_states = {
+        raw_scores.get("STRUCTURE", "UNKNOWN"),
+        raw_scores.get("ICT_SMC", "UNKNOWN"),
+    }
+    if "SUPPORT" in price_action_states and "OPPOSE" in price_action_states:
+        price_action_state = "NEUTRAL"
+    elif "SUPPORT" in price_action_states:
+        price_action_state = "SUPPORT"
+    elif "OPPOSE" in price_action_states:
+        price_action_state = "OPPOSE"
+    elif price_action_states == {"UNKNOWN"}:
+        price_action_state = "UNKNOWN"
+    else:
+        price_action_state = "NEUTRAL"
+
+    family_weights = {
+        "PRICE_ACTION": max(weights["STRUCTURE"], weights["ICT_SMC"]),
+        "VOLUME_NDS": weights["VOLUME_NDS"],
+        "ORDER_FLOW": weights["ORDER_FLOW"],
+        "BTC": weights["BTC"],
+        "NEWS": weights["NEWS"],
+    }
+    family_states = {"PRICE_ACTION": price_action_state}
+    for family in ("VOLUME_NDS", "ORDER_FLOW", "BTC", "NEWS"):
+        family_states[family] = raw_scores.get(family, "UNKNOWN")
+
+    supporting_families = [
+        name for name, state in family_states.items() if state == "SUPPORT"
+    ]
+    opposing_families = [
+        name for name, state in family_states.items() if state == "OPPOSE"
+    ]
+    support_weight = sum(family_weights[name] for name in supporting_families)
+    opposition_weight = sum(family_weights[name] for name in opposing_families)
     total_weight = support_weight + opposition_weight
     index = (
         round(100.0 * support_weight / total_weight, 1)
@@ -941,24 +976,30 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=3):
     )
 
     reasons = []
-    if raw_scores.get("ICT_SMC") != "SUPPORT":
-        reasons.append("تأیید ICT/SMC کافی نیست: BOS/CHoCH، Sweep، FVG، Order Block یا Premium/Discount هم‌جهت نشده‌اند.")
-    if raw_scores.get("ORDER_FLOW") != "SUPPORT":
-        reasons.append("دفتر سفارش و جریان معاملات اخیر هم‌زمان جهت معامله را تأیید نمی‌کنند.")
-    if len(supporting) < int(min_support_groups):
+    structure_or_ict_confirmed = price_action_state == "SUPPORT"
+
+    if not structure_or_ict_confirmed:
         reasons.append(
-            f"تعداد گروه‌های مستقل تأییدکننده {len(supporting)} است؛ حداقل لازم {int(min_support_groups)} گروه است."
+            "حداقل یکی از ساختار چندتایم‌فریمی یا ستاپ ICT/SMC باید جهت معامله را تأیید کند."
         )
-    if len(opposing) > 1:
-        reasons.append("تعارض بین چند گروه مستقل بازار زیاد است.")
+    if raw_scores.get("ORDER_FLOW") == "OPPOSE":
+        reasons.append(
+            "دفتر سفارش و جریان معاملات اخیر هر دو فشار قوی در جهت مخالف نشان می‌دهند."
+        )
+    if len(supporting_families) < int(min_support_groups):
+        reasons.append(
+            f"تعداد خانواده‌های مستقل تأییدکننده {len(supporting_families)} است؛ حداقل لازم {int(min_support_groups)} خانواده است."
+        )
+    if len(opposing_families) > 1:
+        reasons.append("تعارض بین چند خانوادهٔ مستقل بازار زیاد است.")
     if index is None or index < 60.0:
         reasons.append("شاخص هم‌گرایی جهت‌دار به حداقل ۶۰ از ۱۰۰ نرسیده است.")
 
     passed = (
-        raw_scores.get("ICT_SMC") == "SUPPORT"
-        and raw_scores.get("ORDER_FLOW") == "SUPPORT"
-        and len(supporting) >= int(min_support_groups)
-        and len(opposing) <= 1
+        structure_or_ict_confirmed
+        and raw_scores.get("ORDER_FLOW") != "OPPOSE"
+        and len(supporting_families) >= int(min_support_groups)
+        and len(opposing_families) <= 1
         and index is not None
         and index >= 60.0
     )
@@ -967,15 +1008,19 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=3):
         "direction": direction,
         "confluence_index": index,
         "supporting_groups": supporting,
+        "supporting_families": supporting_families,
+        "opposing_families": opposing_families,
+        "family_states": family_states,
         "opposing_groups": opposing,
         "groups": groups,
         "support_weight": round(support_weight, 3),
         "opposition_weight": round(opposition_weight, 3),
         "reasons": reasons,
         "min_support_groups": int(min_support_groups),
-        "required_groups": ["ICT_SMC", "ORDER_FLOW"],
+        "required_groups": ["PRICE_ACTION", "ONE_OTHER_INDEPENDENT_FAMILY"],
+        "hard_veto_groups": ["ORDER_FLOW"],
         "session": session.get("session", "UNKNOWN") if isinstance(session, dict) else "UNKNOWN",
-        "note": "شاخص هم‌گرایی است، نه احتمال برد؛ برای ورود، تمام فیلترهای پایه نیز باید قبلاً عبور کرده باشند.",
+        "note": "شاخص هم‌گرایی است، نه احتمال برد؛ ساختار و ICT/SMC یک خانوادهٔ Price Action محسوب می‌شوند؛ حداقل دو خانوادهٔ مستقل با تأیید Price Action لازم است؛ تعارض قوی Order Flow مانع ورود است و حالت خنثی به‌تنهایی ردکننده نیست.",
     }
 
 

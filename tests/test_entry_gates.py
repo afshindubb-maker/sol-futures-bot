@@ -163,6 +163,67 @@ class EntryGateTests(unittest.TestCase):
         self.assertTrue(result[2])
         self.assertTrue(result[6])  # combined short DMI gate
 
+    def test_unrelated_verified_exchange_security_story_is_not_global_hard_stop(self):
+        self.assertFalse(bot._is_verified_sol_security_risk({
+            "category": "SECURITY",
+            "severity": "HIGH",
+            "sentiment": "BEARISH",
+            "verification": "MULTIPLE_PUBLISHERS",
+            "entity": "COINBASE",
+            "secret_terms": [],
+        }))
+
+    def test_direct_verified_solana_security_incident_is_hard_stop(self):
+        self.assertTrue(bot._is_verified_sol_security_risk({
+            "category": "SECURITY",
+            "severity": "HIGH",
+            "sentiment": "BEARISH",
+            "verification": "PRIMARY_SOURCE",
+            "entity": "SOLANA",
+            "secret_terms": [],
+        }))
+
+    def test_systemic_critical_secret_exposure_is_hard_stop(self):
+        self.assertTrue(bot._is_verified_sol_security_risk({
+            "category": "SECURITY",
+            "severity": "CRITICAL",
+            "sentiment": "MIXED",
+            "verification": "MULTIPLE_PUBLISHERS",
+            "entity": "CRYPTO_MARKET",
+            "secret_terms": ["private key"],
+        }))
+
+    def test_single_source_security_headline_never_triggers_verified_hard_stop(self):
+        self.assertFalse(bot._is_verified_sol_security_risk({
+            "category": "SECURITY",
+            "severity": "CRITICAL",
+            "sentiment": "BEARISH",
+            "verification": "SINGLE_SOURCE",
+            "entity": "SOLANA",
+            "secret_terms": ["seed phrase"],
+        }))
+
+    def test_opposing_verified_news_is_a_vote_not_a_second_hard_veto(self):
+        context = {
+            "fresh": True,
+            "block_entries": False,
+            "verified_directional_count": 2,
+            "verified_bias": "BEARISH",
+        }
+        self.assertFalse(bot._should_block_entry_for_news(context, "LONG"))
+        self.assertFalse(bot._should_block_entry_for_news(context, "SHORT"))
+
+    def test_stale_news_still_fails_closed_for_directional_candidates(self):
+        context = {
+            "fresh": False,
+            "block_entries": True,
+            "verified_directional_count": 0,
+            "verified_bias": "NEUTRAL",
+        }
+        self.assertTrue(bot._should_block_entry_for_news(context, "LONG"))
+        self.assertTrue(bot._should_block_entry_for_news(context, "SHORT"))
+        self.assertFalse(bot._should_block_entry_for_news(context, "NO TRADE"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
