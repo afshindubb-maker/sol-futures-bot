@@ -631,6 +631,87 @@ def save_history(data):
 
 
 
+def _migrate_diagnostics_csv_schema():
+    """Upgrade an existing diagnostics CSV while preserving old and new rows.
+
+    Persistent volumes can retain a CSV written with an earlier field list.
+    Rows already appended by a newer build are recognized by their row width
+    and mapped using the current field order instead of the stale header.
+    """
+    if not os.path.exists(DIAGNOSTICS_FILE) or os.path.getsize(DIAGNOSTICS_FILE) == 0:
+        return
+
+    with open(
+        DIAGNOSTICS_FILE,
+        "r",
+        newline="",
+        encoding="utf-8-sig",
+    ) as csv_file:
+        reader = csv.reader(csv_file)
+        existing_fields = next(reader, [])
+        if existing_fields == DIAGNOSTICS_FIELDS:
+            return
+        existing_rows = list(reader)
+
+    if not existing_fields:
+        raise ValueError("Existing diagnostics CSV has no readable header")
+
+    temporary_path = DIAGNOSTICS_FILE + ".schema-migration.tmp"
+    migrated_count = 0
+    try:
+        with open(
+            temporary_path,
+            "w",
+            newline="",
+            encoding="utf-8-sig",
+        ) as csv_file:
+            writer = csv.DictWriter(csv_file, fieldnames=DIAGNOSTICS_FIELDS)
+            writer.writeheader()
+
+            for row_number, values in enumerate(existing_rows, start=2):
+                if not values:
+                    continue
+                if len(values) == len(existing_fields):
+                    source_fields = existing_fields
+                elif (
+                    len(values) == len(DIAGNOSTICS_FIELDS)
+                    and len(values) != len(existing_fields)
+                ):
+                    # A newer build may already have appended rows using the
+                    # expanded field list while the persistent header is old.
+                    source_fields = DIAGNOSTICS_FIELDS
+                else:
+                    raise ValueError(
+                        "Cannot safely migrate diagnostics CSV row "
+                        f"{row_number}: found {len(values)} values, expected "
+                        f"{len(existing_fields)} legacy or "
+                        f"{len(DIAGNOSTICS_FIELDS)} current values"
+                    )
+
+                source_row = dict(zip(source_fields, values))
+                writer.writerow({
+                    field: source_row.get(field, "")
+                    for field in DIAGNOSTICS_FIELDS
+                })
+                migrated_count += 1
+
+        os.replace(temporary_path, DIAGNOSTICS_FILE)
+    except Exception:
+        try:
+            if os.path.exists(temporary_path):
+                os.remove(temporary_path)
+        except OSError:
+            logger.exception("diagnostics_schema_temp_cleanup_failed")
+        raise
+
+    logger.info(
+        "diagnostics_schema_migrated old_columns=%d new_columns=%d rows=%d",
+        len(existing_fields),
+        len(DIAGNOSTICS_FIELDS),
+        migrated_count,
+    )
+
+
 def save_diagnostics(data):
     """Append a complete decision snapshot without changing signals.csv."""
     row = {
@@ -741,6 +822,9 @@ def save_diagnostics(data):
 
     try:
         with DIAGNOSTICS_LOCK:
+            file_exists = os.path.exists(DIAGNOSTICS_FILE)
+            if file_exists and os.path.getsize(DIAGNOSTICS_FILE) > 0:
+                _migrate_diagnostics_csv_schema()
             file_exists = os.path.exists(DIAGNOSTICS_FILE)
             with open(
                 DIAGNOSTICS_FILE,
