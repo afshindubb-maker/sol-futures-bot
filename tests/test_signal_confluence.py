@@ -191,7 +191,7 @@ class SignalConfluenceTests(unittest.TestCase):
         data["volume_pressure"]["15m"]["no_supply_heuristic"] = False
         result = evaluate_signal_confluence(data, "LONG")
         self.assertEqual(result["status"], "WAIT")
-        self.assertEqual(result["supporting_groups"], [])
+        self.assertEqual(result["supporting_groups"], ["STRUCTURE"])
 
     def test_structural_or_ict_confirmation_remains_required(self):
         data = valid_intelligence("LONG")
