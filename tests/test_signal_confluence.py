@@ -141,35 +141,71 @@ class SignalConfluenceTests(unittest.TestCase):
         self.assertEqual(result["status"], "WAIT")
         self.assertNotEqual(result["groups"]["ICT_SMC"]["status"], "SUPPORT")
 
-    def test_order_flow_requires_book_and_aggressor_agreement(self):
+    def test_one_sided_order_flow_disagreement_is_neutral_not_a_veto(self):
         data = valid_intelligence("LONG")
         data["order_flow"]["trade_bias"] = "SELL_AGGRESSOR"
         result = evaluate_signal_confluence(data, "LONG")
         self.assertEqual(result["groups"]["ORDER_FLOW"]["status"], "NEUTRAL")
-        self.assertEqual(result["status"], "WAIT")
+        self.assertEqual(result["status"], "PASS")
 
-    def test_small_trade_sample_cannot_confirm_order_flow(self):
+    def test_small_trade_sample_is_not_required_when_other_groups_confirm(self):
         data = valid_intelligence("LONG")
         data["order_flow"]["recent_trade_count"] = 4
         result = evaluate_signal_confluence(data, "LONG")
         self.assertEqual(result["groups"]["ORDER_FLOW"]["status"], "NEUTRAL")
-        self.assertEqual(result["status"], "WAIT")
+        self.assertEqual(result["status"], "PASS")
 
-    def test_three_independent_groups_are_required(self):
+    def test_strong_opposing_order_flow_is_a_hard_veto(self):
         data = valid_intelligence("LONG")
-        data["volume_pressure"]["5m"]["no_supply_heuristic"] = False
-        data["existing_context"]["btc_market_context"]["sol_alignment"] = "BTC_MIXED"
-        data["existing_context"]["btc_market_context"]["bias"] = "MIXED"
+        data["order_flow"]["book_bias"] = "SELL_PRESSURE"
+        data["order_flow"]["trade_bias"] = "SELL_AGGRESSOR"
+        result = evaluate_signal_confluence(data, "LONG")
+        self.assertEqual(result["groups"]["ORDER_FLOW"]["status"], "OPPOSE")
+        self.assertEqual(result["status"], "WAIT")
+        self.assertTrue(any("فشار قوی در جهت مخالف" in reason for reason in result["reasons"]))
+
+    def test_two_independent_groups_plus_structure_or_ict_are_sufficient(self):
+        data = valid_intelligence("LONG")
+        # Keep structure and directional volume as the two independent groups.
+        data["price_action"]["5m"].update({
+            "bos": "NONE", "choch": "NONE", "sweep": "NONE",
+            "fvg": "NONE", "displacement": "NONE", "inducement_hint": "NONE",
+            "premium_discount": "EQUILIBRIUM",
+        })
+        data["price_action"]["15m"].update({
+            "structure_bias": "BULLISH", "bos": "NONE", "choch": "NONE",
+            "sweep": "NONE", "fvg": "NONE", "displacement": "NONE",
+            "inducement_hint": "NONE", "premium_discount": "EQUILIBRIUM",
+        })
+        data["price_action"]["1h"]["structure_bias"] = "BULLISH"
+        data["order_flow"]["recent_trade_count"] = 4
+        data["existing_context"]["btc_market_context"] = {
+            "bias": "MIXED", "sol_alignment": "NO_SOL_DIRECTION"
+        }
         data["existing_context"]["news_verified_bias"] = "NEUTRAL"
         result = evaluate_signal_confluence(data, "LONG")
         self.assertEqual(result["status"], "PASS")
-        self.assertEqual(len(result["supporting_groups"]), 3)
+        self.assertEqual(set(result["supporting_groups"]), {"STRUCTURE", "VOLUME_NDS"})
 
-        data["price_action"]["15m"]["structure_bias"] = "UNKNOWN"
-        data["price_action"]["1h"]["structure_bias"] = "UNKNOWN"
+        data["volume_pressure"]["5m"]["no_supply_heuristic"] = False
+        data["volume_pressure"]["15m"]["no_supply_heuristic"] = False
         result = evaluate_signal_confluence(data, "LONG")
         self.assertEqual(result["status"], "WAIT")
-        self.assertLess(len(result["supporting_groups"]), 3)
+        self.assertEqual(result["supporting_groups"], [])
+
+    def test_structural_or_ict_confirmation_remains_required(self):
+        data = valid_intelligence("LONG")
+        for timeframe in ("5m", "15m", "1h"):
+            features = data["price_action"][timeframe]
+            features["structure_bias"] = "UNKNOWN"
+            for field in ("bos", "choch", "sweep", "fvg", "displacement", "inducement_hint"):
+                features[field] = "NONE"
+            features["order_block"] = None
+            features["order_block_retest"] = False
+            features["premium_discount"] = "EQUILIBRIUM"
+        result = evaluate_signal_confluence(data, "LONG")
+        self.assertEqual(result["status"], "WAIT")
+        self.assertTrue(any("ساختار چندتایم‌فریمی" in reason for reason in result["reasons"]))
 
     def test_two_independent_opposing_groups_block_entry(self):
         data = valid_intelligence("LONG")
