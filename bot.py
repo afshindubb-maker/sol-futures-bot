@@ -2970,6 +2970,20 @@ def _is_verified_sol_security_risk(item):
     return False
 
 
+def _should_block_entry_for_news(news_context, direction):
+    """Only stale feeds or a scoped verified security hard stop block entries.
+
+    Verified directional disagreement remains a weighted NEWS confluence vote;
+    it is not duplicated as a second unconditional veto.
+    """
+    if str(direction or "").upper() not in {"LONG", "SHORT"}:
+        return False
+    return bool(
+        isinstance(news_context, dict)
+        and news_context.get("block_entries")
+    )
+
+
 def get_news_context():
     with NEWS_LOCK:
         items = list(NEWS_ITEMS_CACHE)
@@ -3924,18 +3938,10 @@ def analyze_market():
     }
     result["news_alignment"] = news_alignment
     result["news_alignment_label"] = alignment_labels.get(news_alignment, "نامشخص")
-    verified_news_conflict = bool(
-        news_context.get("verified_directional_count", 0) > 0
-        and ((technical_direction == "LONG" and verified_bias == "BEARISH")
-             or (technical_direction == "SHORT" and verified_bias == "BULLISH"))
-    )
-    result["news_block_entry"] = bool(
-        technical_direction in ("LONG", "SHORT")
-        and (news_context["block_entries"] or verified_news_conflict)
+    result["news_block_entry"] = _should_block_entry_for_news(
+        news_context, technical_direction
     )
     if result["news_block_entry"]:
-        if verified_news_conflict and not news_context["block_entries"]:
-            result["news_block_reason"] = "خبر مهمِ تأییدشده با جهت ورود تکنیکال تعارض دارد."
         result["direction"] = "WAIT_NEWS"
 
     # Dynamic leverage is a research/planning output only. The live exchange
