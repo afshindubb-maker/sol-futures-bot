@@ -292,6 +292,10 @@ DIAGNOSTICS_FIELDS = [
     "technical_direction", "confluence_status", "confluence_index",
     "confluence_support_groups_json", "confluence_opposing_groups_json",
     "confluence_reasons_json", "signal_confluence_json",
+    "news_fresh", "news_healthy_sources", "news_recent_count",
+    "news_verified_bias", "news_verified_high_count",
+    "news_verified_security_risk", "news_verified_security_risk_count",
+    "news_block_entries", "news_block_entry", "news_block_reason",
     "long_score", "short_score", "score_breakdown",
     "rsi_5m", "ema20_5m", "ema50_5m",
     "ema20_15m", "ema50_15m", "ema20_1h", "ema50_1h",
@@ -656,6 +660,16 @@ def save_diagnostics(data):
             ensure_ascii=False,
             allow_nan=False,
         ),
+        "news_fresh": data.get("news_fresh"),
+        "news_healthy_sources": data.get("news_healthy_sources"),
+        "news_recent_count": data.get("news_recent_count"),
+        "news_verified_bias": data.get("news_verified_bias"),
+        "news_verified_high_count": data.get("news_verified_high_count"),
+        "news_verified_security_risk": data.get("news_verified_security_risk"),
+        "news_verified_security_risk_count": data.get("news_verified_security_risk_count"),
+        "news_block_entries": data.get("news_block_entries"),
+        "news_block_entry": data.get("news_block_entry"),
+        "news_block_reason": data.get("news_block_reason"),
         "long_score": data.get("long"),
         "short_score": data.get("short"),
         "score_breakdown": json.dumps(
@@ -2924,6 +2938,38 @@ def refresh_news(force=False):
     return {"refreshed": True, "healthy_sources": healthy, "items": count}
 
 
+def _is_verified_sol_security_risk(item):
+    """Return True only for a verified high-risk SOL incident or systemic critical event.
+
+    Security stories about an unrelated exchange, wallet, or crypto project remain
+    visible to the news/confluence layer but do not automatically halt every SOL entry.
+    """
+    if not isinstance(item, dict):
+        return False
+    if item.get("category") != "SECURITY":
+        return False
+    if item.get("severity") not in {"HIGH", "CRITICAL"}:
+        return False
+    if item.get("verification") not in {"PRIMARY_SOURCE", "MULTIPLE_PUBLISHERS"}:
+        return False
+    if item.get("sentiment") not in {"BEARISH", "MIXED"}:
+        return False
+
+    entity = str(item.get("entity") or "").strip().upper()
+    if entity == "SOLANA":
+        return True
+
+    # A generic market-wide breach is a hard stop only at CRITICAL severity
+    # and when exposed credentials/secrets are explicitly detected.
+    if (
+        entity == "CRYPTO_MARKET"
+        and item.get("severity") == "CRITICAL"
+        and bool(item.get("secret_terms"))
+    ):
+        return True
+    return False
+
+
 def get_news_context():
     with NEWS_LOCK:
         items = list(NEWS_ITEMS_CACHE)
@@ -2961,8 +3007,7 @@ def get_news_context():
     high_impact = [item for item in recent if item.get("severity") in {"HIGH", "CRITICAL"}]
     verified_high = [item for item in high_impact if item.get("verification") in {"PRIMARY_SOURCE", "MULTIPLE_PUBLISHERS"}]
     verified_security_risk = [
-        item for item in verified_high
-        if item.get("category") == "SECURITY" and item.get("sentiment") in {"BEARISH", "MIXED"}
+        item for item in verified_high if _is_verified_sol_security_risk(item)
     ]
     verified_directional = [
         item for item in recent
@@ -3000,7 +3045,9 @@ def get_news_context():
     if not fresh:
         block_reason = "دریافت خبر تازه در دسترس نیست؛ تا بازیابی منبع خبری ورود جدید متوقف می‌ماند."
     elif verified_security_risk:
-        block_reason = "رویداد امنیتی پرریسک با منبع رسمی یا پوشش چندرسانه‌ای تأیید شده است."
+        block_reason = (
+            "رویداد امنیتی شدید و تأییدشده مستقیماً مرتبط با سولانا یا یک رخداد بحرانی فراگیر است."
+        )
     else:
         block_reason = ""
 
@@ -3020,6 +3067,11 @@ def get_news_context():
         "verified_bullish_score": round(verified_bullish_score, 2),
         "verified_bearish_score": round(verified_bearish_score, 2),
         "verified_security_risk": bool(verified_security_risk),
+        "verified_security_risk_count": len(verified_security_risk),
+        "verified_security_risk_entities": sorted({
+            str(item.get("entity") or "UNKNOWN")
+            for item in verified_security_risk
+        }),
         "block_entries": block_entries,
         "block_reason": block_reason,
         "items": recent[:8],
@@ -3713,6 +3765,9 @@ def analyze_market():
         "news_bias": news_context["bias"],
         "news_highest_severity": news_context["highest_severity"],
         "news_verified_bias": news_context.get("verified_bias", "NEUTRAL"),
+        "news_verified_high_count": news_context.get("verified_high_count", 0),
+        "news_verified_security_risk": news_context.get("verified_security_risk", False),
+        "news_verified_security_risk_count": news_context.get("verified_security_risk_count", 0),
         "news_recent_count": news_context["recent_count"],
         "news_healthy_sources": news_context["healthy_sources"],
         "news_block_entries": bool(news_context["block_entries"]),
@@ -3803,7 +3858,7 @@ def analyze_market():
     result["signal_confluence"] = evaluate_signal_confluence(
         result.get("market_intelligence"),
         technical_direction,
-        min_support_groups=3,
+        min_support_groups=2,
     )
     result["confluence_block_entry"] = bool(
         technical_direction in ("LONG", "SHORT")
@@ -3840,6 +3895,8 @@ def analyze_market():
         "verified_bias": result.get("news_verified_bias", "NEUTRAL"),
         "verified_high_count": news_context.get("verified_high_count", 0),
         "verified_directional_count": news_context.get("verified_directional_count", 0),
+        "verified_security_risk": result.get("news_verified_security_risk", False),
+        "verified_security_risk_count": result.get("news_verified_security_risk_count", 0),
         "recent_count": result["news_recent_count"],
         "healthy_sources": result["news_healthy_sources"],
         "block_entries": result["news_block_entries"],
@@ -5322,7 +5379,8 @@ def _diagnostic_primary_blocker(row):
     if str(row.get("direction") or "") == "WAIT_CONFLUENCE":
         return "هم‌گرایی ICT/SMC و Order Flow کافی نیست"
     if str(row.get("direction") or "") == "WAIT_NEWS":
-        return "فیلتر اخبار اجازه ورود نمی‌دهد"
+        reason = str(row.get("news_block_reason") or "").strip()
+        return reason or "فیلتر خبر تازه یا ریسک خبر مانع ورود است"
     long_score = _diagnostic_number(row.get("long_score")) or 0
     short_score = _diagnostic_number(row.get("short_score")) or 0
 
@@ -5502,6 +5560,8 @@ def build_diagnostics_summary(path=DIAGNOSTICS_FILE):
         ("انتظار ADX", "WAIT_ADX"),
         ("انتظار DMI", "WAIT_DMI"),
         ("انتظار OI/CVD", "WAIT_CONFIRMATION"),
+        ("توقف به‌دلیل خبر", "WAIT_NEWS"),
+        ("انتظار هم‌گرایی", "WAIT_CONFLUENCE"),
         ("لانگ", "LONG"),
         ("شورت", "SHORT"),
     ]:
