@@ -228,6 +228,36 @@ class SignalConfluenceTests(unittest.TestCase):
         self.assertEqual(result["supporting_families"], ["PRICE_ACTION"])
         self.assertEqual(result["status"], "WAIT")
 
+    def test_price_action_family_is_counted_once_in_weighted_index(self):
+        data = valid_intelligence("LONG")
+        data["volume_pressure"]["5m"].update({
+            "no_supply_heuristic": False, "no_demand_heuristic": False,
+            "wide_range_high_volume": False,
+        })
+        data["volume_pressure"]["15m"].update({
+            "no_supply_heuristic": False, "no_demand_heuristic": False,
+            "wide_range_high_volume": False,
+        })
+        data["order_flow"]["recent_trade_count"] = 4
+        data["existing_context"]["btc_market_context"] = {
+            "bias": "MIXED", "sol_alignment": "NO_SOL_DIRECTION"
+        }
+        data["existing_context"]["news_verified_bias"] = "NEUTRAL"
+
+        result = evaluate_signal_confluence(data, "LONG")
+        self.assertEqual(result["groups"]["STRUCTURE"]["status"], "SUPPORT")
+        self.assertEqual(result["groups"]["ICT_SMC"]["status"], "SUPPORT")
+        self.assertEqual(result["supporting_families"], ["PRICE_ACTION"])
+        self.assertEqual(result["support_weight"], 3.0)
+        self.assertEqual(result["status"], "WAIT")
+
+    def test_conflicting_structure_and_ict_form_neutral_price_action_family(self):
+        data = valid_intelligence("LONG")
+        data["price_action"]["15m"]["structure_bias"] = "BEARISH"
+        data["price_action"]["1h"]["structure_bias"] = "BEARISH"
+        result = evaluate_signal_confluence(data, "LONG")
+        self.assertEqual(result["family_states"]["PRICE_ACTION"], "NEUTRAL")
+
     def test_structural_or_ict_confirmation_remains_required(self):
         data = valid_intelligence("LONG")
         for timeframe in ("5m", "15m", "1h"):
