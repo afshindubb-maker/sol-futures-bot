@@ -639,7 +639,7 @@ def _directional_group(score, threshold=0.01):
     return "NEUTRAL"
 
 
-def evaluate_signal_confluence(intelligence, direction, min_support_groups=3):
+def evaluate_signal_confluence(intelligence, direction, min_support_groups=2):
     """Gate a base SOL entry with independent ICT/SMC, volume, flow and context groups.
 
     The output is a confluence index, never a calibrated win probability.
@@ -941,10 +941,18 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=3):
     )
 
     reasons = []
-    if raw_scores.get("ICT_SMC") != "SUPPORT":
-        reasons.append("تأیید ICT/SMC کافی نیست: BOS/CHoCH، Sweep، FVG، Order Block یا Premium/Discount هم‌جهت نشده‌اند.")
-    if raw_scores.get("ORDER_FLOW") != "SUPPORT":
-        reasons.append("دفتر سفارش و جریان معاملات اخیر هم‌زمان جهت معامله را تأیید نمی‌کنند.")
+    structure_or_ict_confirmed = (
+        raw_scores.get("STRUCTURE") == "SUPPORT"
+        or raw_scores.get("ICT_SMC") == "SUPPORT"
+    )
+    if not structure_or_ict_confirmed:
+        reasons.append(
+            "حداقل یکی از ساختار چندتایم‌فریمی یا ستاپ ICT/SMC باید جهت معامله را تأیید کند."
+        )
+    if raw_scores.get("ORDER_FLOW") == "OPPOSE":
+        reasons.append(
+            "دفتر سفارش و جریان معاملات اخیر هر دو فشار قوی در جهت مخالف نشان می‌دهند."
+        )
     if len(supporting) < int(min_support_groups):
         reasons.append(
             f"تعداد گروه‌های مستقل تأییدکننده {len(supporting)} است؛ حداقل لازم {int(min_support_groups)} گروه است."
@@ -955,8 +963,8 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=3):
         reasons.append("شاخص هم‌گرایی جهت‌دار به حداقل ۶۰ از ۱۰۰ نرسیده است.")
 
     passed = (
-        raw_scores.get("ICT_SMC") == "SUPPORT"
-        and raw_scores.get("ORDER_FLOW") == "SUPPORT"
+        structure_or_ict_confirmed
+        and raw_scores.get("ORDER_FLOW") != "OPPOSE"
         and len(supporting) >= int(min_support_groups)
         and len(opposing) <= 1
         and index is not None
@@ -973,9 +981,10 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=3):
         "opposition_weight": round(opposition_weight, 3),
         "reasons": reasons,
         "min_support_groups": int(min_support_groups),
-        "required_groups": ["ICT_SMC", "ORDER_FLOW"],
+        "required_groups": ["STRUCTURE_OR_ICT_SMC"],
+        "hard_veto_groups": ["ORDER_FLOW"],
         "session": session.get("session", "UNKNOWN") if isinstance(session, dict) else "UNKNOWN",
-        "note": "شاخص هم‌گرایی است، نه احتمال برد؛ برای ورود، تمام فیلترهای پایه نیز باید قبلاً عبور کرده باشند.",
+        "note": "شاخص هم‌گرایی است، نه احتمال برد؛ حداقل دو گروه مستقل و تأیید ساختار یا ICT/SMC لازم است؛ تعارض قوی Order Flow مانع ورود است و حالت خنثی به‌تنهایی ردکننده نیست.",
     }
 
 
