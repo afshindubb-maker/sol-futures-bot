@@ -163,6 +163,46 @@ class EntryGateTests(unittest.TestCase):
         self.assertTrue(result[2])
         self.assertTrue(result[6])  # combined short DMI gate
 
+    def test_unrelated_verified_exchange_security_story_is_not_global_hard_stop(self):
+        self.assertFalse(bot._is_verified_sol_security_risk({
+            "category": "SECURITY",
+            "severity": "HIGH",
+            "sentiment": "BEARISH",
+            "verification": "MULTIPLE_PUBLISHERS",
+            "entity": "COINBASE",
+            "secret_terms": [],
+        }))
+
+    def test_direct_verified_solana_security_incident_is_hard_stop(self):
+        self.assertTrue(bot._is_verified_sol_security_risk({
+            "category": "SECURITY",
+            "severity": "HIGH",
+            "sentiment": "BEARISH",
+            "verification": "PRIMARY_SOURCE",
+            "entity": "SOLANA",
+            "secret_terms": [],
+        }))
+
+    def test_systemic_critical_secret_exposure_is_hard_stop(self):
+        self.assertTrue(bot._is_verified_sol_security_risk({
+            "category": "SECURITY",
+            "severity": "CRITICAL",
+            "sentiment": "MIXED",
+            "verification": "MULTIPLE_PUBLISHERS",
+            "entity": "CRYPTO_MARKET",
+            "secret_terms": ["private key"],
+        }))
+
+    def test_single_source_security_headline_never_triggers_verified_hard_stop(self):
+        self.assertFalse(bot._is_verified_sol_security_risk({
+            "category": "SECURITY",
+            "severity": "CRITICAL",
+            "sentiment": "BEARISH",
+            "verification": "SINGLE_SOURCE",
+            "entity": "SOLANA",
+            "secret_terms": ["seed phrase"],
+        }))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
