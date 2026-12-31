@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from typing import Any, Mapping
 
 import requests
@@ -184,6 +185,9 @@ def _extract_streamed_chat_completion_text(
     requested_max_tokens: int | None = None,
 ) -> str:
     """Read FreeAI SSE output and retain safe diagnostics for truncated streams."""
+    started_at = time.monotonic()
+    first_event_ms = None
+    first_content_ms = None
     fragments: list[str] = []
     finish_reason = None
     received_done = False
@@ -213,6 +217,8 @@ def _extract_streamed_chat_completion_text(
                 continue
 
             data = line[5:].strip()
+            if data and first_event_ms is None:
+                first_event_ms = int((time.monotonic() - started_at) * 1000)
             if data == "[DONE]":
                 received_done = True
                 break
@@ -267,15 +273,21 @@ def _extract_streamed_chat_completion_text(
 
                 content = delta.get("content")
                 if isinstance(content, str) and content:
+                    if first_content_ms is None:
+                        first_content_ms = int((time.monotonic() - started_at) * 1000)
                     fragments.append(content)
                 elif isinstance(content, list):
                     piece = _extract_chat_completion_text({
                         "choices": [{"message": {"content": content}}]
                     })
                     if piece:
+                        if first_content_ms is None:
+                            first_content_ms = int((time.monotonic() - started_at) * 1000)
                         fragments.append(piece)
                 refusal = delta.get("refusal")
                 if isinstance(refusal, str) and refusal:
+                    if first_content_ms is None:
+                        first_content_ms = int((time.monotonic() - started_at) * 1000)
                     fragments.append(refusal)
     finally:
         try:
@@ -294,6 +306,7 @@ def _extract_streamed_chat_completion_text(
             "freeai_stream_truncated model=%s finish_reason=%s "
             "requested_max_tokens=%s prompt_tokens=%s completion_tokens=%s "
             "total_tokens=%s reasoning_tokens=%s output_chars=%d "
+            "elapsed_ms=%d first_event_ms=%s first_content_ms=%s "
             "request_id=%s received_done=%s",
             returned_model,
             finish_reason,
@@ -303,6 +316,9 @@ def _extract_streamed_chat_completion_text(
             usage.get("total_tokens", "unknown"),
             reasoning_tokens,
             sum(len(part) for part in fragments),
+            int((time.monotonic() - started_at) * 1000),
+            first_event_ms if first_event_ms is not None else "none",
+            first_content_ms if first_content_ms is not None else "none",
             request_id,
             received_done,
         )
@@ -314,10 +330,15 @@ def _extract_streamed_chat_completion_text(
     if not answer:
         raise RuntimeError("AI_EMPTY_RESPONSE")
     logger.info(
-        "freeai_stream_completed model=%s finish_reason=%s output_chars=%d",
+        "freeai_stream_completed model=%s finish_reason=%s output_chars=%d "
+        "elapsed_ms=%d first_event_ms=%s first_content_ms=%s request_id=%s",
         returned_model,
         finish_reason or "unknown",
         len(answer),
+        int((time.monotonic() - started_at) * 1000),
+        first_event_ms if first_event_ms is not None else "none",
+        first_content_ms if first_content_ms is not None else "none",
+        request_id,
     )
     return answer
 
