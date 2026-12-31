@@ -604,7 +604,8 @@ class AIProviderTests(unittest.TestCase):
         bot._call_openai_assistant(987654343, "خودت را معرفی کن و بگو چه کارهایی می‌توانی انجام بدهی.")
 
         instructions = complete.call_args.args[0]
-        self.assertIn("دستیار هوشمند تعبیه‌شده در ربات تحلیل فیوچرز SOL", instructions)
+        self.assertIn("دستیار هوشمند عمومی با تخصص ویژه در تحلیل فیوچرز SOL", instructions)
+        self.assertIn("در ربات تحلیل فیوچرز SOL تعبیه شده‌ای", instructions)
         self.assertIn("به پرسش‌های عمومی و موضوعات دیگر نیز پاسخ می‌دهی", instructions)
 
     def test_unknown_provider_is_rejected(self):
