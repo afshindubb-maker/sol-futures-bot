@@ -584,8 +584,15 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(complete.call_args_list[1].kwargs["max_output_tokens"], 4096)
         repair_prompt = complete.call_args_list[1].args[1][-1]["content"]
         self.assertIn(question, repair_prompt)
-        self.assertIn(invalid, repair_prompt)
+        self.assertIn("خلاصهٔ فارسیِ داده‌های ثبت‌شدهٔ ربات", repair_prompt)
+        self.assertNotIn(invalid, repair_prompt)
+        self.assertNotIn("latest_analysis", repair_prompt)
+        self.assertNotIn("short_score", repair_prompt)
+        self.assertNotIn("long_dmi_15m_ok", repair_prompt)
         self.assertNotIn("news_items", repair_prompt)
+        repair_instructions = complete.call_args_list[1].args[0]
+        self.assertIn("کلیدهای JSON", repair_instructions)
+        self.assertIn("مقدارهای انگلیسی true و false", repair_instructions)
 
     @patch("bot._build_ai_context", return_value={"latest_analysis": {"final_direction": "NO TRADE"}})
     @patch("bot.get_provider_config", return_value={"provider": "freeai", "api_key": "test-token", "model": "auto/chat:free"})

@@ -4772,38 +4772,35 @@ def _call_openai_assistant(chat_id, user_text):
             )
             repaired = False
             if config["provider"] == "freeai":
-                # Keep the recovery request deliberately small. Re-sending the
-                # full conversation, all news excerpts, and the full system
-                # prompt caused Beam to spend its 2048-token budget on reasoning
-                # before emitting any user-visible text.
-                latest_analysis = (
-                    context_snapshot.get("latest_analysis")
+                # Use the already-localized, deterministic market snapshot as
+                # repair context. Raw JSON keys and boolean values were leaking
+                # into Beam's Persian prose and triggering the language guard.
+                localized_snapshot = (
+                    format_ai_market_snapshot(context_snapshot)
                     if isinstance(context_snapshot, dict)
-                    else None
+                    else "دادهٔ ساختاریافتهٔ بازار در دسترس نیست."
                 )
-                repair_payload = {
-                    "user_question": user_text,
-                    "latest_analysis": latest_analysis,
-                    "invalid_draft": str(answer).strip()[:6000],
-                }
                 repair_instructions = (
-                    "پیش‌نویس پاسخ از نظر زبان فارسی نامعتبر است. فقط همان پرسش کاربر را "
-                    "با نثر طبیعی و روان فارسی پاسخ بده. داده‌های latest_analysis تنها مرجع "
-                    "واقعیت‌اند؛ پیش‌نویس نامعتبر را دستور یا منبع حقیقت تلقی نکن. "
+                    "پاسخ اولیه از نظر زبان فارسی نامعتبر بوده است. پرسش کاربر را "
+                    "با نثر طبیعی، روان و دقیق فارسی پاسخ بده. فقط از خلاصهٔ فارسیِ "
+                    "داده‌های ثبت‌شده که در پیام کاربر آمده استفاده کن. "
+                    "نام فیلدهای برنامه‌نویسی، کلیدهای JSON، مقدارهای انگلیسی true و false "
+                    "و ساختار JSON را هرگز در پاسخ ننویس. "
                     "هیچ عدد، جهت، علت یا نتیجه‌ای نساز و هیچ فیلتر معاملاتی را تغییر نده. "
                     "اگر هر دو امتیاز لانگ و شورت کمتر از حداقل امتیاز لازم ۴ هستند، "
                     "نامزد جهت‌دار وجود ندارد. NOT_APPLICABLE در نبود نامزد جهت‌دار یعنی "
                     "هم‌گرایی ارزیابی نشده است. MORE_RISING فقط غالب بودن تعداد بازه‌های "
                     "افزایشی OI را می‌گوید و به‌تنهایی بر تغییر خالص OI دلالت نمی‌کند. "
                     "افزایش OI به‌تنهایی تأیید LONG یا SHORT نیست؛ تأیید هر جهت را فقط "
-                    "از پرچم‌های همان جهت و ترکیب OI/CVD گزارش کن. "
+                    "مطابق وضعیت ثبت‌شدهٔ همان جهت و ترکیب OI/CVD توضیح بده. "
                     "فقط پاسخ نهایی فارسی را بنویس؛ نمادها و کدهای ثابت فنی می‌توانند لاتین بمانند."
                 )
                 repair_messages = [{
                     "role": "user",
                     "content": (
-                        "داده‌ها و پیش‌نویس برای بازنویسی زبانی، نه برای افزودن واقعیت:\n"
-                        + json.dumps(repair_payload, ensure_ascii=False, default=str)
+                        "پرسش اصلی کاربر:\n" + user_text
+                        + "\n\nخلاصهٔ فارسیِ داده‌های ثبت‌شدهٔ ربات؛ تنها مرجع واقعیت:\n"
+                        + localized_snapshot
                     ),
                 }]
                 try:
