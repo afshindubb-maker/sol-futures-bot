@@ -401,5 +401,44 @@ class AdxPreSignalTests(unittest.TestCase):
         self.assertTrue(bot.is_adx_only_pre_signal(candidate))
 
 
+class StatusNotificationTests(unittest.TestCase):
+    def test_status_change_sends_immediately(self):
+        self.assertTrue(
+            bot.should_send_status_update("NO TRADE", "WAIT_SHORT", 999, now=1000)
+        )
+
+    def test_unchanged_status_waits_for_periodic_interval(self):
+        self.assertFalse(
+            bot.should_send_status_update("NO TRADE", "NO TRADE", 1000, now=1000 + 899)
+        )
+        self.assertTrue(
+            bot.should_send_status_update("NO TRADE", "NO TRADE", 1000, now=1000 + 900)
+        )
+
+    def test_no_trade_report_includes_context_and_says_not_an_entry(self):
+        message = bot.format_no_trade_market_status_message({
+            "price": 60.12,
+            "long": 2,
+            "short": 2,
+            "bias": "NEUTRAL",
+            "market_context_label": "فشار فروش کوتاه‌مدت در برابر روند صعودی بالاتر",
+            "market_context_detail": "DMI و CVD فشار فروش را نشان می‌دهند.",
+            "volume": True,
+            "vwap_position": "BELOW",
+            "adx_5m": 53.2,
+            "adx_15m": 33.5,
+            "short_dmi_5m_ok": True,
+            "short_dmi_15m_ok": True,
+            "long_confirmation": False,
+            "short_confirmation": False,
+            "confirmation_available": True,
+        })
+        self.assertIn("فشار فروش کوتاه‌مدت", message)
+        self.assertIn("لانگ 2/5", message)
+        self.assertIn("شورت 2/5", message)
+        self.assertIn("OI/CVD", message)
+        self.assertIn("نه سیگنال ورود", message)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
