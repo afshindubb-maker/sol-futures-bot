@@ -4843,7 +4843,10 @@ def _call_openai_assistant(chat_id, user_text):
                         type(repair_exc).__name__,
                     )
             if not repaired:
-                if isinstance(context_snapshot, dict):
+                if (
+                    isinstance(context_snapshot, dict)
+                    and _is_market_snapshot_question(user_text)
+                ):
                     # Never leave a bot-data question unanswered merely
                     # because both free models failed the language guard.
                     # The local renderer contains only fields from this exact
