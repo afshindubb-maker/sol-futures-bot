@@ -309,6 +309,37 @@ class DiagnosticsCsvMigrationTests(unittest.TestCase):
             self.assertEqual(migrated_rows[2]["direction"], "NO TRADE")
 
 
+class DirectionalCandidatePropagationTests(unittest.TestCase):
+    def test_scored_direction_is_preserved_through_all_wait_states(self):
+        for state in (
+            "WAIT_VOLUME",
+            "WAIT_VWAP",
+            "WAIT_ADX",
+            "WAIT_DMI",
+            "WAIT_CONFIRMATION",
+            "DATA_UNAVAILABLE",
+        ):
+            with self.subTest(state=state):
+                self.assertEqual(
+                    bot.resolve_technical_candidate_direction(state, "LONG"),
+                    "LONG",
+                )
+                self.assertEqual(
+                    bot.resolve_technical_candidate_direction(state, "SHORT"),
+                    "SHORT",
+                )
+
+    def test_final_direction_wins_and_neutral_has_no_candidate(self):
+        self.assertEqual(
+            bot.resolve_technical_candidate_direction("LONG", "SHORT"),
+            "LONG",
+        )
+        self.assertEqual(
+            bot.resolve_technical_candidate_direction("NO TRADE", "NEUTRAL"),
+            "NO TRADE",
+        )
+
+
 class AdxPreSignalTests(unittest.TestCase):
     @staticmethod
     def valid_candidate(**overrides):
