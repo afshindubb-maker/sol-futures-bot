@@ -4710,11 +4710,17 @@ def _call_openai_assistant(chat_id, user_text):
         config["provider"] == "freeai"
         and assistant_model.startswith("auto/reasoning")
     )
-    # Do not impose our own small cap on FreeAI. Its documented default
-    # output budget is 16,000 tokens (including reasoning); the selected
-    # model may impose a lower limit. OpenAI keeps its existing budget.
+    # Use a bounded answer budget on the fast chat route. FreeAI's default
+    # is 16,000 output tokens (including reasoning), which is unnecessary for
+    # ordinary concise replies. Keep the provider default for deep reasoning.
+    use_fast_chat_route = (
+        config["provider"] == "freeai"
+        and assistant_model == "auto/chat:free"
+    )
     output_budget = (
-        None if config["provider"] == "freeai" else AI_MAX_OUTPUT_TOKENS
+        AI_MAX_OUTPUT_TOKENS
+        if config["provider"] != "freeai" or use_fast_chat_route
+        else None
     )
     request_timeout = (
         FREEAI_ASSISTANT_TIMEOUT_SECONDS
@@ -4743,6 +4749,7 @@ def _call_openai_assistant(chat_id, user_text):
             reasoning_effort=AI_REASONING_EFFORT,
             use_web_search=wants_web_search,
             model_override=model_override,
+            reasoning_enabled=False if use_fast_chat_route else None,
         )
     except requests.Timeout:
         logger.warning(
