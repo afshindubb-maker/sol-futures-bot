@@ -1954,14 +1954,9 @@ def is_adx_only_pre_signal(data):
     return bool(
         data.get("volume") is True
         and data.get("vwap_position") == expected_vwap
-        and data.get("trend_strength_5m_ok") is False
-        or False
-    ) if False else bool(
-        data.get("volume") is True
-        and data.get("vwap_position") == expected_vwap
-        and not (
-            data.get("trend_strength_5m_ok") is True
-            and data.get("trend_strength_15m_ok") is True
+        and (
+            data.get("trend_strength_5m_ok") is False
+            or data.get("trend_strength_15m_ok") is False
         )
         and all(data.get(key) is True for key in dmi_keys)
         and data.get("confirmation_available") is True
@@ -5392,7 +5387,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                         f"هم‌گرایی مستقل: {index_text}\n"
                         f"ADX 5m: {data['adx_5m']:.2f}/{MIN_ADX_5M_FOR_ENTRY:.0f} | "
                         f"ADX 15m: {data['adx_15m']:.2f}/{MIN_ADX_15M_FOR_ENTRY:.0f}\n"
-                        "حجم، VWAP، DMI، OI/CVD، خبر و هم‌گرایی ICT/SMC و Order Flow تأیید شده‌اند.\n"
+                        "حجم، VWAP، DMI، OI/CVD و خبر تأیید شده‌اند؛ Price Action و خانواده‌های مستقل دیگر هم‌گرایی لازم را دارند و Order Flow مخالفت قوی ندارد.\n"
                         "⚠️ این پیش‌هشدار سیگنال ورود نیست؛ فعلاً وارد معامله نشو. "
                         "ورود فقط پس از تأیید ADX در هر دو تایم‌فریم و ارزیابی مجدد همه شروط مجاز است."
                     )
