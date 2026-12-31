@@ -4619,20 +4619,26 @@ def _contains_persian_text(value):
 def _call_openai_assistant(chat_id, user_text):
     bot_related = _is_bot_related_question(user_text)
     context_snapshot = _build_ai_context() if bot_related else None
-    if bot_related and _is_market_snapshot_question(user_text):
-        answer = format_ai_market_snapshot(context_snapshot)
-        logger.info("ai_local_market_summary chat_id=%s source=latest_analysis", chat_id)
-        with AI_HISTORY_LOCK:
-            conversation = AI_HISTORY.setdefault(int(chat_id), [])
-            conversation.extend([
-                {"role": "user", "content": user_text},
-                {"role": "assistant", "content": answer},
-            ])
-            AI_HISTORY[int(chat_id)] = conversation[-AI_MAX_HISTORY_MESSAGES:]
-        return answer
-
     config = get_provider_config()
     if not config["api_key"]:
+        # Keep a factual local fallback only when the AI provider is not
+        # configured. When a provider is available, all user questions must
+        # reach the model; otherwise broad "latest status" wording silently
+        # bypasses the conversation and returns the same fixed snapshot.
+        if bot_related and _is_market_snapshot_question(user_text):
+            answer = format_ai_market_snapshot(context_snapshot)
+            logger.info(
+                "ai_local_market_summary chat_id=%s source=latest_analysis reason=provider_unconfigured",
+                chat_id,
+            )
+            with AI_HISTORY_LOCK:
+                conversation = AI_HISTORY.setdefault(int(chat_id), [])
+                conversation.extend([
+                    {"role": "user", "content": user_text},
+                    {"role": "assistant", "content": answer},
+                ])
+                AI_HISTORY[int(chat_id)] = conversation[-AI_MAX_HISTORY_MESSAGES:]
+            return answer
         raise RuntimeError("AI_API_KEY_MISSING")
     wants_web_search = _user_requests_web_search(user_text)
     instructions = (

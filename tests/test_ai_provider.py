@@ -482,81 +482,63 @@ class AIProviderTests(unittest.TestCase):
 
 
     @patch("bot._build_ai_context")
-    @patch("bot.get_provider_config", side_effect=AssertionError("local snapshot must not call provider"))
-    def test_market_snapshot_question_uses_deterministic_persian_report(self, get_config, build_context):
+    @patch("bot.complete_ai_text", return_value="پاسخ اختصاصی به سؤال شماست.")
+    @patch("bot.get_provider_config")
+    def test_market_snapshot_question_reaches_configured_model(
+        self, get_config, complete, build_context
+    ):
+        get_config.return_value = {
+            "provider": "freeai",
+            "api_key": "test-token",
+            "model": "auto/chat:free",
+        }
+        build_context.return_value = {
+            "latest_analysis": {
+                "final_direction": "NO TRADE",
+                "long_score": 2,
+                "short_score": 3,
+            },
+            "news_items": [],
+        }
+        question = "آخرین تحلیل SOL را خلاصه کن و فیلترهای ورود تأییدنشده را نام ببر."
+
+        answer = bot._call_openai_assistant(987654330, question)
+
+        self.assertEqual(answer, "پاسخ اختصاصی به سؤال شماست.")
+        complete.assert_called_once()
+        user_message = complete.call_args.args[1][-1]["content"]
+        self.assertIn(question, user_message)
+        self.assertIn('"latest_analysis"', user_message)
+
+    @patch("bot._build_ai_context")
+    @patch("bot.get_provider_config")
+    @patch("bot.complete_ai_text")
+    def test_market_snapshot_has_local_fallback_without_provider_key(
+        self, complete, get_config, build_context
+    ):
+        get_config.return_value = {
+            "provider": "freeai",
+            "api_key": "",
+            "model": "auto/chat:free",
+        }
         build_context.return_value = {
             "latest_analysis": {
                 "price": 60.32,
                 "final_direction": "NO TRADE",
-                "technical_direction": "NO TRADE",
-                "base_direction": "NO TRADE",
                 "market_bias": "NEUTRAL",
                 "long_score": 2,
                 "short_score": 3,
-                "rsi_5m": 46.86,
-                "adx_5m": 15.79,
-                "adx_15m": 30.59,
-                "min_adx_5m": 18.0,
-                "min_adx_15m": 18.0,
-                "trend_strength_5m_ok": False,
-                "trend_strength_15m_ok": True,
-                "long_dmi_5m_ok": False,
-                "long_dmi_15m_ok": True,
-                "short_dmi_5m_ok": True,
-                "short_dmi_15m_ok": False,
-                "min_directional_score": 4,
-                "vwap": 60.0309,
-                "vwap_distance_pct": 0.482,
-                "vwap_position": "ABOVE",
-                "volume_ratio_5m": 0.37,
-                "volume_confirmed": False,
-                "oi_available": True,
-                "cvd_available": True,
-                "confirmation_available": True,
-                "oi_change_sol_pct": 0.115,
-                "oi_interval_bias": "MORE_FALLING",
-                "oi_rising_intervals": 3,
-                "oi_falling_intervals": 5,
-                "cvd_direction": "SELL_DOMINANT",
-                "cvd_net_delta_pct": -11.511,
-                "cvd_positive_intervals": 2,
-                "cvd_negative_intervals": 6,
-                "long_oi_ok": False,
-                "short_oi_ok": False,
-                "long_cvd_ok": False,
-                "short_cvd_ok": True,
-                "long_confirmation": False,
-                "short_confirmation": False,
-                "news_block_entry": False,
-                "confluence_block_entry": False,
-                "signal_confluence": {"status": "NOT_APPLICABLE", "reasons": []},
-            },
-            "news_bias": "BEARISH",
-            "verified_news_bias": "BEARISH",
+            }
         }
 
         answer = bot._call_openai_assistant(
-            987654330,
+            987654331,
             "آخرین تحلیل SOL را خلاصه کن و فیلترهای ورود تأییدنشده را نام ببر.",
         )
 
+        self.assertIn("خلاصهٔ داده‌های ثبت‌شدهٔ ربات", answer)
         self.assertIn("امتیازهای تکنیکال: لانگ ۲، شورت ۳", answer)
-        self.assertIn("قیمت بالاتر از VWAP است", answer)
-        self.assertIn("تأیید حجم انجام نشده است", answer)
-        self.assertIn("بیشترین امتیاز فعلی ۳ است", answer)
-        self.assertIn("قدرت روند در تایم‌فریم پنج‌دقیقه تأیید نشده است", answer)
-        self.assertIn("حداقل لازم ۱۸٫۰۰", answer)
-        self.assertIn("تأیید جهت DMI برای لانگ در تایم‌فریم پنج‌دقیقه انجام نشده است", answer)
-        self.assertIn("تأیید ترکیبی OI/CVD برای لانگ کامل نیست", answer)
-        self.assertIn("بخش تأییدنشده: OI و CVD", answer)
-        self.assertIn("تأیید ترکیبی OI/CVD برای شورت کامل نیست", answer)
-        self.assertIn("تغییر خالص ابتدا تا انتهای کل بازه مثبت است", answer)
-        self.assertIn("مانع خبری در مسیر ورود فعلی فعال نشده است", answer)
-        self.assertIn("مانع هم‌گرایی فعال نیست", answer)
-        self.assertIn("NOT_APPLICABLE", answer)
-        self.assertNotIn("فاصله طولانی", answer)
-        self.assertNotIn("lengthy", answer)
-        get_config.assert_not_called()
+        complete.assert_not_called()
 
     def test_market_snapshot_intent_is_detected(self):
         self.assertTrue(bot._is_market_snapshot_question(
