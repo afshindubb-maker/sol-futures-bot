@@ -563,6 +563,50 @@ class AIProviderTests(unittest.TestCase):
         good = "جهت نهایی NO TRADE است و وضعیت هم‌گرایی NOT_APPLICABLE ثبت شده است."
         self.assertFalse(inspect_persian_output(good)["is_corrupted"])
 
+    @patch("bot._build_ai_context", return_value={"latest_analysis": {"final_direction": "NO TRADE", "short_score": 3}})
+    @patch("bot.get_provider_config", return_value={"provider": "freeai", "api_key": "test-token", "model": "auto/chat:free"})
+    @patch("bot.complete_ai_text")
+    def test_assistant_repairs_mixed_language_output_with_beam(self, complete, get_config, build_context):
+        invalid = "با وجود فشار فروش، рынок هنوز mixed است."
+        valid = "با وجود فشار فروش، امتیاز شورت هنوز به حد لازم نرسیده است؛ بنابراین ورود انجام نمی‌شود."
+        complete.side_effect = [invalid, valid]
+        question = "داده‌های فعلی ربات SOL را تحلیل کن؛ چرا هنوز ورود شورت صادر نشده است؟"
+
+        answer = bot._call_openai_assistant(987654341, question)
+
+        self.assertEqual(answer, valid)
+        self.assertEqual(complete.call_count, 2)
+        self.assertEqual(complete.call_args_list[1].kwargs["model_override"], bot.FREEAI_NEWS_REPAIR_MODEL)
+        self.assertEqual(complete.call_args_list[1].kwargs["freeai_reasoning_effort"], "none")
+        repair_prompt = complete.call_args_list[1].args[1][-1]["content"]
+        self.assertIn(question, repair_prompt)
+        self.assertIn(invalid, repair_prompt)
+
+    @patch("bot._build_ai_context", return_value={"latest_analysis": {"final_direction": "NO TRADE"}})
+    @patch("bot.get_provider_config", return_value={"provider": "freeai", "api_key": "test-token", "model": "auto/chat:free"})
+    @patch("bot.complete_ai_text", side_effect=[
+        "بازار هنوز рынок است.",
+        "بازار هنوز рынок است.",
+    ])
+    def test_assistant_never_displays_output_that_fails_repair_guard(self, complete, get_config, build_context):
+        answer = bot._call_openai_assistant(
+            987654342,
+            "وضعیت فعلی ربات SOL را توضیح بده.",
+        )
+
+        self.assertIn("از معیار کیفیت زبان فارسی عبور نکرد", answer)
+        self.assertNotIn("рынок", answer)
+        self.assertEqual(complete.call_count, 2)
+
+    @patch("bot.complete_ai_text", return_value="من دستیار هوشمند ربات هستم.")
+    @patch("bot.get_provider_config", return_value={"provider": "freeai", "api_key": "test-token", "model": "auto/chat:free"})
+    def test_assistant_introduction_identifies_sol_bot_as_specialty(self, complete, get_config):
+        bot._call_openai_assistant(987654343, "خودت را معرفی کن و بگو چه کارهایی می‌توانی انجام بدهی.")
+
+        instructions = complete.call_args.args[0]
+        self.assertIn("دستیار هوشمند تعبیه‌شده در ربات تحلیل فیوچرز SOL", instructions)
+        self.assertIn("به پرسش‌های عمومی و موضوعات دیگر نیز پاسخ می‌دهی", instructions)
+
     def test_unknown_provider_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "AI_PROVIDER_UNSUPPORTED"):
             ai_provider.get_provider_config({"AI_PROVIDER": "unknown"})
