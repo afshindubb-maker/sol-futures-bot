@@ -4749,7 +4749,6 @@ def _call_openai_assistant(chat_id, user_text):
             reasoning_effort=AI_REASONING_EFFORT,
             use_web_search=wants_web_search,
             model_override=model_override,
-            reasoning_enabled=False if use_fast_chat_route else None,
         )
     except requests.Timeout:
         logger.warning(
