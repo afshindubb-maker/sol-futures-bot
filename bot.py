@@ -1931,6 +1931,17 @@ def indicators(frame):
 # ---------------------------------------------------------------------------
 # Entry gating: 5m + 15m trend strength and DMI direction
 # ---------------------------------------------------------------------------
+def resolve_technical_candidate_direction(direction, bias):
+    """Keep the scored directional candidate available for diagnostics/confluence."""
+    current = str(direction or "").upper()
+    scored_bias = str(bias or "").upper()
+    if current in {"LONG", "SHORT"}:
+        return current
+    if scored_bias in {"LONG", "SHORT"}:
+        return scored_bias
+    return current
+
+
 def is_adx_only_pre_signal(data):
     """True only for a high-quality directional watch with ADX as the sole blocker.
 
@@ -3779,12 +3790,11 @@ def analyze_market():
         short_confirmation=short_confirmation,
     )
 
-    # Preserve the scored direction when ADX is the sole sequential blocker.
-    # This lets ICT/SMC and Order Flow evaluate the candidate without waiving ADX.
-    technical_direction = (
-        bias if direction == "WAIT_ADX" and bias in ("LONG", "SHORT")
-        else direction
-    )
+    # Preserve any scored LONG/SHORT candidate through sequential WAIT states.
+    # This evaluates all market-intelligence families even when an upstream
+    # entry gate (volume, VWAP, ADX, DMI, or OI/CVD) is still blocking entry.
+    # It never changes the original direction or waives an entry requirement.
+    technical_direction = resolve_technical_candidate_direction(direction, bias)
 
     (
         market_context_code,
