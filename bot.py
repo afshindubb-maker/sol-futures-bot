@@ -372,6 +372,7 @@ except (TypeError, ValueError):
 
 CHAT_IDS = set()
 LAST_ALERT_STATUS = {}
+LAST_ALERT_SENT_AT = {}
 HISTORY_LOCK = threading.Lock()
 DIAGNOSTICS_LOCK = threading.Lock()
 SHADOW_LOCK = threading.Lock()
@@ -396,6 +397,8 @@ INTERVAL_MS = {
     "15m": 15 * 60 * 1000,
     "1h": 60 * 60 * 1000,
 }
+# Repeat the current market state periodically even when no entry signal forms.
+MARKET_STATUS_UPDATE_INTERVAL_SECONDS = 15 * 60
 RETRYABLE_HTTP_STATUSES = {408, 429, 500, 502, 503, 504}
 
 VALID_ALERT_STATUSES = {
@@ -508,6 +511,11 @@ def _write_state_locked():
             str(int(chat_id)): str(status)
             for chat_id, status in LAST_ALERT_STATUS.items()
         },
+        "last_alert_sent_at": {
+            str(int(chat_id)): float(sent_at)
+            for chat_id, sent_at in LAST_ALERT_SENT_AT.items()
+            if isinstance(sent_at, (int, float)) and math.isfinite(float(sent_at))
+        },
     }
 
     temp_path = None
@@ -573,16 +581,32 @@ def load_state():
                 if isinstance(status, str) and status in VALID_ALERT_STATUSES:
                     loaded_statuses[normalized_id] = status
 
+        loaded_sent_at = {}
+        raw_sent_at = payload.get("last_alert_sent_at", {})
+        if isinstance(raw_sent_at, dict):
+            for chat_id, sent_at in raw_sent_at.items():
+                try:
+                    normalized_id = int(chat_id)
+                    normalized_time = float(sent_at)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(normalized_time) and normalized_time > 0:
+                    loaded_sent_at[normalized_id] = normalized_time
+
         with STATE_LOCK:
             CHAT_IDS.clear()
             CHAT_IDS.update(loaded_chat_ids)
             LAST_ALERT_STATUS.clear()
             LAST_ALERT_STATUS.update(loaded_statuses)
+            LAST_ALERT_SENT_AT.clear()
+            LAST_ALERT_SENT_AT.update(loaded_sent_at)
 
         logger.info(
-            "state_restored chat_count=%d alert_status_count=%d",
+            "state_restored chat_count=%d alert_status_count=%d "
+            "alert_timestamp_count=%d",
             len(CHAT_IDS),
             len(LAST_ALERT_STATUS),
+            len(LAST_ALERT_SENT_AT),
         )
     except Exception:
         logger.exception("state_load_failed starting_with_in_memory_state")
@@ -596,8 +620,109 @@ def register_chat(chat_id):
 
 def set_alert_status(chat_id, status):
     with STATE_LOCK:
-        LAST_ALERT_STATUS[int(chat_id)] = str(status)
+        normalized_id = int(chat_id)
+        LAST_ALERT_STATUS[normalized_id] = str(status)
+        LAST_ALERT_SENT_AT[normalized_id] = time.time()
         save_state()
+
+
+def should_send_status_update(status, previous_status, last_sent_at, now=None):
+    """Send immediately on a status change, otherwise at the periodic interval."""
+    if status != previous_status:
+        return True
+    try:
+        last_sent = float(last_sent_at or 0.0)
+        current_time = time.time() if now is None else float(now)
+    except (TypeError, ValueError):
+        return True
+    if not math.isfinite(last_sent) or not math.isfinite(current_time):
+        return True
+    return current_time - last_sent >= MARKET_STATUS_UPDATE_INTERVAL_SECONDS
+
+
+def format_no_trade_market_status_message(data):
+    """Describe market direction and blockers without presenting an entry signal."""
+    data = data if isinstance(data, dict) else {}
+    try:
+        price = f"{float(data.get('price')):.4f}"
+    except (TypeError, ValueError):
+        price = "ناموجود"
+
+    def score(value):
+        try:
+            return str(int(value))
+        except (TypeError, ValueError):
+            return "?"
+
+    vwap_labels = {
+        "ABOVE": "بالاتر از VWAP",
+        "BELOW": "پایین‌تر از VWAP",
+        "INSIDE": "نزدیک/داخل ناحیه VWAP",
+    }
+    vwap_text = vwap_labels.get(
+        str(data.get("vwap_position") or "").upper(),
+        "نامشخص",
+    )
+    volume_text = "تأیید شده" if data.get("volume") is True else "تأیید نشده"
+
+    if data.get("long_dmi_5m_ok") is True and data.get("long_dmi_15m_ok") is True:
+        dmi_text = "همسو با لانگ"
+    elif data.get("short_dmi_5m_ok") is True and data.get("short_dmi_15m_ok") is True:
+        dmi_text = "همسو با شورت"
+    else:
+        dmi_text = "در دو تایم‌فریم همسو نیست"
+
+    if data.get("long_confirmation") is True:
+        flow_text = "OI/CVD لانگ را تأیید می‌کنند"
+    elif data.get("short_confirmation") is True:
+        flow_text = "OI/CVD شورت را تأیید می‌کنند"
+    elif data.get("confirmation_available") is True:
+        flow_text = "داده‌ها موجودند، اما تأیید مشترک جهت‌دار ندارند"
+    else:
+        flow_text = "دادهٔ OI یا CVD کامل نیست"
+
+    try:
+        adx_text = (
+            f"۵ دقیقه {float(data.get('adx_5m')):.1f} | "
+            f"۱۵ دقیقه {float(data.get('adx_15m')):.1f}"
+        )
+    except (TypeError, ValueError):
+        adx_text = "ناموجود"
+
+    bias_labels = {
+        "LONG": "تمایل امتیازی لانگ",
+        "SHORT": "تمایل امتیازی شورت",
+        "NEUTRAL": "بدون جهت غالب در امتیاز تکنیکال",
+    }
+    bias_text = bias_labels.get(
+        str(data.get("bias") or "NEUTRAL").upper(),
+        "جهت امتیازی نامشخص",
+    )
+    context_label = str(
+        data.get("market_context_label")
+        or "جهت غالب بازار هنوز تأیید نشده است."
+    )
+    context_detail = str(data.get("market_context_detail") or "").strip()
+
+    lines = [
+        "📡 گزارش دوره‌ای وضعیت بازار SOL",
+        "وضعیت ورود: فعلاً سیگنال ورود صادر نشده است.",
+        f"قیمت مرجع: {price}",
+        (
+            f"امتیاز جهت‌گیری: لانگ {score(data.get('long'))}/5 | "
+            f"شورت {score(data.get('short'))}/5 | {bias_text}"
+        ),
+        f"خوانش فشار بازار: {context_label}",
+    ]
+    if context_detail:
+        lines.append(context_detail)
+    lines.extend([
+        f"حجم: {volume_text} | موقعیت قیمت: {vwap_text}",
+        f"ADX: {adx_text} | DMI: {dmi_text}",
+        f"تأیید جریان معاملات: {flow_text}",
+        "این پیام گزارش وضعیت بازار است، نه سیگنال ورود یا سفارش معاملاتی.",
+    ])
+    return "\n".join(lines)
 
 
 def save_history(data):
@@ -5334,13 +5459,16 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
 
             for chat_id in list(CHAT_IDS):
                 previous = LAST_ALERT_STATUS.get(chat_id)
-                if status == previous:
+                last_sent_at = LAST_ALERT_SENT_AT.get(chat_id, 0.0)
+                if not should_send_status_update(
+                    status,
+                    previous,
+                    last_sent_at,
+                ):
                     continue
                 if status == "NO TRADE":
-                    set_alert_status(chat_id, status)
-                    continue
-
-                if status == "WAIT_NEWS":
+                    message = format_no_trade_market_status_message(data)
+                elif status == "WAIT_NEWS":
                     message = (
                         "⛔ هشدار فیلتر اخبار SOL\n"
                         f"تمایل تکنیکال: {data.get('technical_direction', data.get('bias', 'نامشخص'))}\n"
@@ -5481,6 +5609,8 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                         disable_web_page_preview=True,
                     )
                     set_alert_status(chat_id, status)
+                    if status == "NO TRADE":
+                        logger.info("market_status_update_sent periodic=%s", status == previous)
                 except Exception:
                     logger.exception("alert_send_failed")
         except Exception:
