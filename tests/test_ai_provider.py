@@ -195,7 +195,8 @@ class AIProviderTests(unittest.TestCase):
             bot.FREEAI_CHAT_TIMEOUT_SECONDS,
         )
         self.assertEqual(complete.call_args.kwargs["max_output_tokens"], bot.AI_MAX_OUTPUT_TOKENS)
-        self.assertEqual(complete.call_args.kwargs["model_override"], "auto/chat:free")
+        self.assertEqual(complete.call_args.kwargs["model_override"], bot.FREEAI_ASSISTANT_FAST_MODEL)
+        self.assertEqual(complete.call_args.kwargs["freeai_reasoning_effort"], "none")
 
     @patch("bot.get_provider_config")
     @patch("bot.complete_ai_text", return_value="پاسخ آزمایشی")

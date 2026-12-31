@@ -2884,6 +2884,10 @@ NEWS_HEADLINE_VALIDATION_VERSION = 11
 # Keep Nemotron as the primary free news model. Use Beam only as a one-shot
 # recovery route when the primary model returns text rejected by the Persian guard.
 FREEAI_NEWS_MODEL = "cheaperinference/nemotron-3.5-lightning-free"
+# Use the known direct free Nemotron route for ordinary assistant replies.
+# Direct routing lets us explicitly disable hidden reasoning before applying
+# the concise visible-answer token budget.
+FREEAI_ASSISTANT_FAST_MODEL = "cheaperinference/nemotron-3.5-lightning-free"
 FREEAI_NEWS_REPAIR_MODEL = "cheaperinference/beam-contributor"
 
 NEWS_ALLOWED_HEADLINE_TICKERS = {
@@ -4702,20 +4706,26 @@ def _call_openai_assistant(chat_id, user_text):
         and config["model"].startswith("auto/reasoning")
         and not _ai_requires_deep_reasoning(user_text)
     ):
-        # Normal questions do not need a slower reasoning route.
+        # Normal questions do not need the slower reasoning route.
         assistant_model = "auto/chat:free"
         model_override = assistant_model
+
+    # Auto Chat selected a reasoning-capable Nemotron model on a 550-token
+    # request and spent the entire budget before emitting visible text. Use
+    # the same free Nemotron model through its direct route, where the API's
+    # explicit reasoning.effort=none control is supported and already used by
+    # this bot's news pipeline.
+    use_fast_chat_route = (
+        config["provider"] == "freeai"
+        and assistant_model == "auto/chat:free"
+    )
+    if use_fast_chat_route:
+        assistant_model = FREEAI_ASSISTANT_FAST_MODEL
+        model_override = FREEAI_ASSISTANT_FAST_MODEL
 
     use_reasoning_route = (
         config["provider"] == "freeai"
         and assistant_model.startswith("auto/reasoning")
-    )
-    # Use a bounded answer budget on the fast chat route. FreeAI's default
-    # is 16,000 output tokens (including reasoning), which is unnecessary for
-    # ordinary concise replies. Keep the provider default for deep reasoning.
-    use_fast_chat_route = (
-        config["provider"] == "freeai"
-        and assistant_model == "auto/chat:free"
     )
     output_budget = (
         AI_MAX_OUTPUT_TOKENS
@@ -4749,6 +4759,7 @@ def _call_openai_assistant(chat_id, user_text):
             reasoning_effort=AI_REASONING_EFFORT,
             use_web_search=wants_web_search,
             model_override=model_override,
+            freeai_reasoning_effort="none" if use_fast_chat_route else None,
         )
     except requests.Timeout:
         logger.warning(
