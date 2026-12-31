@@ -581,25 +581,57 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(complete.call_count, 2)
         self.assertEqual(complete.call_args_list[1].kwargs["model_override"], bot.FREEAI_NEWS_REPAIR_MODEL)
         self.assertEqual(complete.call_args_list[1].kwargs["freeai_reasoning_effort"], "none")
+        self.assertEqual(complete.call_args_list[1].kwargs["max_output_tokens"], 4096)
         repair_prompt = complete.call_args_list[1].args[1][-1]["content"]
         self.assertIn(question, repair_prompt)
         self.assertIn(invalid, repair_prompt)
+        self.assertNotIn("news_items", repair_prompt)
 
     @patch("bot._build_ai_context", return_value={"latest_analysis": {"final_direction": "NO TRADE"}})
     @patch("bot.get_provider_config", return_value={"provider": "freeai", "api_key": "test-token", "model": "auto/chat:free"})
     @patch("bot.complete_ai_text", side_effect=[
         "بازار هنوز рынок است.",
-        "بازار هنوز рынок است.",
+        RuntimeError("AI_OUTPUT_TRUNCATED"),
     ])
-    def test_assistant_never_displays_output_that_fails_repair_guard(self, complete, get_config, build_context):
+    def test_assistant_uses_local_persian_snapshot_when_beam_repair_is_truncated(self, complete, get_config, build_context):
         answer = bot._call_openai_assistant(
             987654342,
             "وضعیت فعلی ربات SOL را توضیح بده.",
         )
 
-        self.assertIn("از معیار کیفیت زبان فارسی عبور نکرد", answer)
+        self.assertIn("خلاصهٔ فارسیِ مستند", answer)
+        self.assertIn("خلاصهٔ داده‌های ثبت‌شدهٔ ربات", answer)
         self.assertNotIn("рынок", answer)
         self.assertEqual(complete.call_count, 2)
+
+    def test_market_snapshot_explains_net_oi_change_vs_interval_bias(self):
+        from ai_response_quality import format_ai_market_snapshot
+
+        context = {
+            "latest_analysis": {
+                "final_direction": "NO TRADE",
+                "long_score": 3,
+                "short_score": 2,
+                "min_directional_score": 4,
+                "oi_change_sol_pct": -0.006,
+                "oi_interval_bias": "MORE_RISING",
+                "oi_rising_intervals": 4,
+                "oi_falling_intervals": 2,
+                "confirmation_available": True,
+                "short_oi_ok": False,
+                "short_cvd_ok": True,
+                "short_confirmation": False,
+                "signal_confluence": {"status": "NOT_APPLICABLE", "reasons": []},
+            }
+        }
+
+        answer = format_ai_market_snapshot(context)
+
+        self.assertIn("نامزد لانگ یا شورت شکل نگرفته", answer)
+        self.assertIn("MORE_RISING به‌تنهایی به معنی افزایش خالص OI نیست", answer)
+        self.assertIn("بخش تأییدنشده: OI", answer)
+        self.assertIn("NOT_APPLICABLE", answer)
+
 
     @patch("bot.get_provider_config", return_value={"provider": "freeai", "api_key": "test-token", "model": "auto/chat:free"})
     @patch("bot.complete_ai_text", return_value="من دستیار هوشمند ربات هستم.")
