@@ -4642,7 +4642,8 @@ def _call_openai_assistant(chat_id, user_text):
         raise RuntimeError("AI_API_KEY_MISSING")
     wants_web_search = _user_requests_web_search(user_text)
     instructions = (
-        "تو یک دستیار هوشمند عمومی هستی و محدود به SOL یا رمزارز نیستی؛ هر پرسش مجاز را مستقیم و دقیق پاسخ بده. "
+        "تو دستیار هوشمند تعبیه‌شده در ربات تحلیل فیوچرز SOL هستی؛ تمرکز تخصصی تو توضیح و تحلیل داده‌های همین ربات و بازار SOL است، " 
+        "اما به پرسش‌های عمومی و موضوعات دیگر نیز پاسخ می‌دهی و خودت را صرفاً یک دستیار عمومیِ بدون تخصص معرفی نمی‌کنی. "
         "زبان پاسخ را مطابق زبان غالب پیام کاربر انتخاب کن. اگر کاربر فارسی می‌نویسد، تمام نثر پاسخ باید فقط فارسی معیار، روان و طبیعی باشد؛ "
         "ورود تصادفی واژه‌ها یا جمله‌های ترکیبی از زبان‌های دیگر، از جمله ترکی یا مجاری، ممنوع است. "
         "فقط نام‌های خاص، مخفف‌های فنی شناخته‌شده و کدهای ثابت مانند SOL، BTC، RSI، EMA، MACD، VWAP، ADX، DMI، OI، CVD، "
@@ -4763,11 +4764,70 @@ def _call_openai_assistant(chat_id, user_text):
                 quality["foreign_script"],
                 quality["unexpected_tokens"][:8],
             )
-            answer = (
-                "پاسخ مدل در این نوبت از نظر زبان فارسی قابل اتکا نبود؛ "
-                "برای جلوگیری از نمایش عبارت‌های آمیخته یا مبهم، متن آن نمایش داده نشد. "
-                "پرسش را با عبارت کوتاه‌تر و مشخص‌تر دوباره مطرح کن."
-            )
+            repaired = False
+            if config["provider"] == "freeai":
+                repair_instructions = (
+                    instructions
+                    + "\n\nوظیفهٔ تکمیلی: پاسخ قبلی از نظر زبان فارسی نامعتبر بوده است. "
+                    "همان درخواست اصلی را با نثر طبیعی، روان و کاملاً فارسی بازنویسی کن. "
+                    "معنای تحلیلی، اعداد، درصدها، جهت‌ها، علت‌ها و میزان عدم‌قطعیت را حفظ کن؛ "
+                    "هیچ داده یا نتیجهٔ تازه‌ای نساز و هیچ فیلتر یا شرط معاملاتی را تغییر نده. "
+                    "از واژه‌های عمومی انگلیسی و هر نویسه‌ای از خط نوشتاری غیر فارسی استفاده نکن؛ "
+                    "فقط نمادها و مخفف‌های فنی مجاز که در دستور اصلی آمده‌اند می‌توانند لاتین بمانند. "
+                    "فقط پاسخ نهایی را بنویس و دربارهٔ فرایند اصلاح توضیح نده."
+                )
+                repair_messages = input_messages + [{
+                    "role": "user",
+                    "content": (
+                        "پیش‌نویس زیر پاسخ نامعتبرِ همان درخواست است. آن را با تکیه بر زمینهٔ داده‌شده "
+                        "و بدون تغییر معنا، به فارسی روان بازنویسی کن. اگر پیش‌نویس با داده‌های زمینه "
+                        "تعارض دارد، داده‌های زمینه و دستور اصلی را ملاک قرار بده.\n\n"
+                        "پرسش اصلی کاربر:\n" + user_text
+                        + "\n\nپیش‌نویس نامعتبر:\n" + str(answer).strip()
+                    ),
+                }]
+                try:
+                    logger.info(
+                        "ai_persian_repair_started model=%s",
+                        FREEAI_NEWS_REPAIR_MODEL,
+                    )
+                    repaired_answer = complete_ai_text(
+                        repair_instructions,
+                        repair_messages,
+                        max_output_tokens=2048,
+                        timeout=request_timeout,
+                        reasoning_effort=AI_REASONING_EFFORT,
+                        freeai_reasoning_effort="none",
+                        use_web_search=False,
+                        model_override=FREEAI_NEWS_REPAIR_MODEL,
+                    )
+                    repaired_answer = _ai_format_source_links(repaired_answer)
+                    repaired_quality = inspect_persian_output(repaired_answer)
+                    if not repaired_quality["is_corrupted"]:
+                        answer = repaired_answer
+                        repaired = True
+                        logger.info(
+                            "ai_persian_repair_accepted model=%s output_chars=%d",
+                            FREEAI_NEWS_REPAIR_MODEL,
+                            len(answer),
+                        )
+                    else:
+                        logger.warning(
+                            "ai_persian_repair_rejected foreign_script=%s unexpected_tokens=%s",
+                            repaired_quality["foreign_script"],
+                            repaired_quality["unexpected_tokens"][:8],
+                        )
+                except Exception as repair_exc:
+                    logger.warning(
+                        "ai_persian_repair_failed error_type=%s",
+                        type(repair_exc).__name__,
+                    )
+            if not repaired:
+                answer = (
+                    "پاسخ تولیدشده از معیار کیفیت زبان فارسی عبور نکرد؛ "
+                    "یک بار هم با مدل جایگزین برای اصلاح آن تلاش شد، اما نتیجه قابل اتکا نبود. "
+                    "برای جلوگیری از نمایش تحلیل مبهم یا نادرست، متن پاسخ نمایش داده نشد."
+                )
     logger.info(
         "ai_request_completed chat_id=%s provider=%s web_search=%s elapsed_ms=%d output_chars=%d",
         chat_id,
