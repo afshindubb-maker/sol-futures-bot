@@ -598,8 +598,8 @@ class AIProviderTests(unittest.TestCase):
         self.assertNotIn("рынок", answer)
         self.assertEqual(complete.call_count, 2)
 
-    @patch("bot.complete_ai_text", return_value="من دستیار هوشمند ربات هستم.")
     @patch("bot.get_provider_config", return_value={"provider": "freeai", "api_key": "test-token", "model": "auto/chat:free"})
+    @patch("bot.complete_ai_text", return_value="من دستیار هوشمند ربات هستم.")
     def test_assistant_introduction_identifies_sol_bot_as_specialty(self, complete, get_config):
         bot._call_openai_assistant(987654343, "خودت را معرفی کن و بگو چه کارهایی می‌توانی انجام بدهی.")
 
