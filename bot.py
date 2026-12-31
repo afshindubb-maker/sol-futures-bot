@@ -407,6 +407,8 @@ VALID_ALERT_STATUSES = {
     "WAIT_CONFIRMATION_SHORT",
     "WAIT_ADX_LONG",
     "WAIT_ADX_SHORT",
+    "PRE_SIGNAL_ADX_LONG",
+    "PRE_SIGNAL_ADX_SHORT",
     "WAIT_DMI_LONG",
     "WAIT_DMI_SHORT",
     "WAIT_NEWS",
@@ -1929,6 +1931,43 @@ def indicators(frame):
 # ---------------------------------------------------------------------------
 # Entry gating: 5m + 15m trend strength and DMI direction
 # ---------------------------------------------------------------------------
+def is_adx_only_pre_signal(data):
+    """True only for a high-quality directional watch with ADX as the sole blocker.
+
+    This is a notification-only state. It never changes the entry decision.
+    """
+    if not isinstance(data, dict) or data.get("direction") != "WAIT_ADX":
+        return False
+
+    side = str(data.get("bias") or "").upper()
+    if side not in {"LONG", "SHORT"}:
+        return False
+
+    expected_vwap = "ABOVE" if side == "LONG" else "BELOW"
+    dmi_keys = (
+        f"{side.lower()}_dmi_5m_ok",
+        f"{side.lower()}_dmi_15m_ok",
+    )
+    confirmation_key = f"{side.lower()}_confirmation"
+    confluence = data.get("signal_confluence") or {}
+
+    return bool(
+        data.get("volume") is True
+        and data.get("vwap_position") == expected_vwap
+        and (
+            data.get("trend_strength_5m_ok") is False
+            or data.get("trend_strength_15m_ok") is False
+        )
+        and all(data.get(key) is True for key in dmi_keys)
+        and data.get("confirmation_available") is True
+        and data.get(confirmation_key) is True
+        and data.get("news_fresh") is True
+        and data.get("news_block_entry") is False
+        and confluence.get("status") == "PASS"
+        and confluence.get("direction") == side
+    )
+
+
 def determine_entry_state(
     long_score,
     short_score,
@@ -3740,6 +3779,13 @@ def analyze_market():
         short_confirmation=short_confirmation,
     )
 
+    # Preserve the scored direction when ADX is the sole sequential blocker.
+    # This lets ICT/SMC and Order Flow evaluate the candidate without waiving ADX.
+    technical_direction = (
+        bias if direction == "WAIT_ADX" and bias in ("LONG", "SHORT")
+        else direction
+    )
+
     (
         market_context_code,
         market_context_label,
@@ -3836,7 +3882,7 @@ def analyze_market():
     btc_context = summarize_bitcoin_context(
         frames["5m"],
         btc_frames,
-        sol_direction=direction,
+        sol_direction=technical_direction,
         btc_price=btc_price,
         btc_oi=btc_oi_data,
         btc_cvd=btc_cvd_data,
@@ -3856,7 +3902,6 @@ def analyze_market():
     # News remains a separate contextual/risk layer. It does not alter the
     # existing 5-point technical scores or the Shadow candidate calculations.
     news_context = get_news_context()
-    technical_direction = direction
     result.update({
         "technical_direction": technical_direction,
         "news_fresh": bool(news_context["fresh"]),
@@ -3930,7 +3975,7 @@ def analyze_market():
             probe_notional = 1000.0
         market_intelligence = build_market_intelligence(
             frames,
-            signal_direction=result.get("direction", "NO TRADE"),
+            signal_direction=technical_direction,
             order_book=order_book_data,
             recent_trades=recent_trades_data,
             probe_notional_usdt=probe_notional,
@@ -3958,8 +4003,10 @@ def analyze_market():
         technical_direction,
         min_support_groups=2,
     )
+    # A WAIT_ADX candidate is evaluated for confluence, but remains blocked
+    # until the unchanged ADX requirement is met on both timeframes.
     result["confluence_block_entry"] = bool(
-        technical_direction in ("LONG", "SHORT")
+        direction in ("LONG", "SHORT")
         and result["signal_confluence"].get("status") != "PASS"
     )
     if result["market_intelligence"] is not None:
@@ -5262,6 +5309,8 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                 status = "WAIT_VWAP_" + data["bias"]
             elif data["direction"] == "WAIT_CONFIRMATION":
                 status = "WAIT_CONFIRMATION_" + data["bias"]
+            elif data["direction"] == "WAIT_ADX" and is_adx_only_pre_signal(data):
+                status = "PRE_SIGNAL_ADX_" + data["bias"]
             elif data["direction"] == "WAIT_ADX":
                 status = "WAIT_ADX_" + data["bias"]
             elif data["direction"] == "WAIT_DMI":
@@ -5325,6 +5374,22 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                         f"تمایل بازار: {side}\n"
                         "⏳ تأیید هم‌زمان OI و CVD هنوز کامل نیست.\n"
                         "فعلاً ورود نکن."
+                    )
+                elif status in ("PRE_SIGNAL_ADX_LONG", "PRE_SIGNAL_ADX_SHORT"):
+                    side = "لانگ" if status.endswith("LONG") else "شورت"
+                    confluence = data.get("signal_confluence") or {}
+                    index = confluence.get("confluence_index")
+                    index_text = f"{index:.1f}/100" if isinstance(index, (int, float)) else "ناموجود"
+                    message = (
+                        "🟡 پیش‌هشدار جهت‌دار SOL با هم‌گرایی کامل\n"
+                        f"جهت پایش: {side}\n"
+                        f"امتیاز: لانگ {data['long']}/5 | شورت {data['short']}/5\n"
+                        f"هم‌گرایی مستقل: {index_text}\n"
+                        f"ADX 5m: {data['adx_5m']:.2f}/{MIN_ADX_5M_FOR_ENTRY:.0f} | "
+                        f"ADX 15m: {data['adx_15m']:.2f}/{MIN_ADX_15M_FOR_ENTRY:.0f}\n"
+                        "حجم، VWAP، DMI، OI/CVD و خبر تأیید شده‌اند؛ Price Action و خانواده‌های مستقل دیگر هم‌گرایی لازم را دارند و Order Flow مخالفت قوی ندارد.\n"
+                        "⚠️ این پیش‌هشدار سیگنال ورود نیست؛ فعلاً وارد معامله نشو. "
+                        "ورود فقط پس از تأیید ADX در هر دو تایم‌فریم و ارزیابی مجدد همه شروط مجاز است."
                     )
                 elif status in ("WAIT_ADX_LONG", "WAIT_ADX_SHORT"):
                     side = "لانگ" if status.endswith("LONG") else "شورت"
