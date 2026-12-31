@@ -512,3 +512,75 @@ class InstantMarketWatchNotificationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+class AIAssistantRoutingTests(unittest.TestCase):
+    """The configured assistant must answer the actual question, not a local template."""
+
+    def setUp(self):
+        self.chat_id = 987654321
+        with bot.AI_HISTORY_LOCK:
+            bot.AI_HISTORY.pop(self.chat_id, None)
+
+    def tearDown(self):
+        with bot.AI_HISTORY_LOCK:
+            bot.AI_HISTORY.pop(self.chat_id, None)
+
+    def test_configured_provider_receives_bot_snapshot_question(self):
+        question = (
+            "خودت را معرفی کن و توضیح بده در تحلیل SOL از چه داده‌هایی استفاده می‌کنی "
+            "و وضعیت فعلی فیلترهای ورود ربات چیست."
+        )
+        context = {
+            "latest_analysis": {
+                "final_direction": "NO TRADE",
+                "long_score": 2,
+                "short_score": 3,
+            },
+            "news_items": [],
+        }
+        model_answer = "این پاسخ اختصاصی به سؤال شماست و فقط خلاصهٔ ثابت نیست."
+        provider = {
+            "provider": "freeai",
+            "api_key": "test-key",
+            "model": "auto/chat:free",
+        }
+
+        with (
+            patch.object(bot, "_build_ai_context", return_value=context),
+            patch.object(bot, "get_provider_config", return_value=provider),
+            patch.object(bot, "complete_ai_text", return_value=model_answer) as completion,
+        ):
+            answer = bot._call_openai_assistant(self.chat_id, question)
+
+        self.assertEqual(answer, model_answer)
+        completion.assert_called_once()
+        messages = completion.call_args.args[1]
+        self.assertIn(question, messages[-1]["content"])
+        self.assertIn('"latest_analysis"', messages[-1]["content"])
+
+    def test_local_snapshot_remains_available_without_provider_key(self):
+        question = "وضعیت فعلی ربات SOL چیست؟"
+        context = {
+            "latest_analysis": {
+                "final_direction": "NO TRADE",
+                "market_bias": "NEUTRAL",
+                "long_score": 2,
+                "short_score": 3,
+            },
+        }
+        provider = {
+            "provider": "freeai",
+            "api_key": "",
+            "model": "auto/chat:free",
+        }
+
+        with (
+            patch.object(bot, "_build_ai_context", return_value=context),
+            patch.object(bot, "get_provider_config", return_value=provider),
+            patch.object(bot, "complete_ai_text") as completion,
+        ):
+            answer = bot._call_openai_assistant(self.chat_id, question)
+
+        self.assertIn("خلاصهٔ داده‌های ثبت‌شدهٔ ربات", answer)
+        completion.assert_not_called()
+
