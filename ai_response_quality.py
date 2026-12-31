@@ -237,6 +237,10 @@ def format_ai_market_snapshot(context):
         )
 
     oi_change = _number(analysis.get("oi_change_sol_pct"), 3)
+    try:
+        oi_change_is_negative = float(analysis.get("oi_change_sol_pct")) < 0
+    except (TypeError, ValueError, OverflowError):
+        oi_change_is_negative = False
     if oi_change is not None:
         lines.append(f"تغییر خالص OI سول در کل بازه: {oi_change}٪")
     oi_bias = analysis.get("oi_interval_bias")
@@ -263,7 +267,7 @@ def format_ai_market_snapshot(context):
         )
     elif (
         oi_change is not None
-        and oi_change < 0
+        and oi_change_is_negative
         and oi_bias == "MORE_RISING"
         and oi_rising is not None
         and oi_falling is not None
