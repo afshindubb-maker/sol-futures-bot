@@ -719,7 +719,7 @@ def format_no_trade_market_status_message(data):
     lines.extend([
         f"حجم: {volume_text} | موقعیت قیمت: {vwap_text}",
         f"ADX: {adx_text} | DMI: {dmi_text}",
-        f"تأیید جریان معاملات: {flow_text}",
+        f"تأیید OI/CVD: {flow_text}",
         "این پیام گزارش وضعیت بازار است، نه سیگنال ورود یا سفارش معاملاتی.",
     ])
     return "\n".join(lines)
