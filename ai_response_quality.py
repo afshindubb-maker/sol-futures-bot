@@ -261,6 +261,18 @@ def format_ai_market_snapshot(context):
             "توضیح OI: تغییر خالص ابتدا تا انتهای کل بازه مثبت است، "
             "اما تعداد بازه‌های کاهشی بیشتر بوده؛ این دو سنجه متفاوت‌اند و تناقض ندارند."
         )
+    elif (
+        oi_change is not None
+        and oi_change < 0
+        and oi_bias == "MORE_RISING"
+        and oi_rising is not None
+        and oi_falling is not None
+        and oi_rising > oi_falling
+    ):
+        lines.append(
+            "توضیح OI: تعداد بازه‌های افزایشی بیشتر بوده، اما تغییر خالص OI در کل بازه منفی است؛ "
+            "این دو فیلد دو خلاصهٔ متفاوت از داده‌ها هستند و MORE_RISING به‌تنهایی به معنی افزایش خالص OI نیست."
+        )
 
     cvd_change = _number(analysis.get("cvd_net_delta_pct"), 3)
     if cvd_change is not None:
