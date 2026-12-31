@@ -309,5 +309,66 @@ class DiagnosticsCsvMigrationTests(unittest.TestCase):
             self.assertEqual(migrated_rows[2]["direction"], "NO TRADE")
 
 
+class AdxPreSignalTests(unittest.TestCase):
+    @staticmethod
+    def valid_candidate(**overrides):
+        data = {
+            "direction": "WAIT_ADX",
+            "bias": "LONG",
+            "volume": True,
+            "vwap_position": "ABOVE",
+            "trend_strength_5m_ok": False,
+            "trend_strength_15m_ok": False,
+            "long_dmi_5m_ok": True,
+            "long_dmi_15m_ok": True,
+            "confirmation_available": True,
+            "long_confirmation": True,
+            "news_fresh": True,
+            "news_block_entry": False,
+            "signal_confluence": {
+                "status": "PASS",
+                "direction": "LONG",
+                "confluence_index": 100.0,
+            },
+        }
+        data.update(overrides)
+        return data
+
+    def test_pre_signal_requires_every_non_adx_gate_and_confluence(self):
+        self.assertTrue(bot.is_adx_only_pre_signal(self.valid_candidate()))
+
+    def test_pre_signal_never_appears_when_a_quality_gate_is_missing(self):
+        cases = (
+            {"volume": False},
+            {"vwap_position": "BELOW"},
+            {"long_dmi_15m_ok": False},
+            {"confirmation_available": False},
+            {"long_confirmation": False},
+            {"news_fresh": False},
+            {"news_block_entry": True},
+            {"signal_confluence": {"status": "WAIT", "direction": "LONG"}},
+        )
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                self.assertFalse(
+                    bot.is_adx_only_pre_signal(self.valid_candidate(**overrides))
+                )
+
+    def test_short_pre_signal_uses_short_specific_confirmations(self):
+        candidate = self.valid_candidate(
+            bias="SHORT",
+            vwap_position="BELOW",
+            short_dmi_5m_ok=True,
+            short_dmi_15m_ok=True,
+            short_confirmation=True,
+            signal_confluence={
+                "status": "PASS",
+                "direction": "SHORT",
+                "confluence_index": 100.0,
+            },
+        )
+        self.assertTrue(bot.is_adx_only_pre_signal(candidate))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
