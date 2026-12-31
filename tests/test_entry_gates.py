@@ -440,5 +440,75 @@ class StatusNotificationTests(unittest.TestCase):
         self.assertIn("نه سیگنال ورود", message)
 
 
+
+class InstantMarketWatchNotificationTests(unittest.TestCase):
+    def test_directional_market_context_is_reported_without_entry_candidate(self):
+        status = bot.resolve_market_watch_status(
+            {"market_context_code": "SHORT_PRESSURE_ALIGNED"},
+            "NO TRADE",
+        )
+        self.assertEqual(status, "SHORT_PRESSURE_ALIGNED")
+        self.assertTrue(bot.should_send_market_watch_update(status, None))
+
+    def test_existing_wait_alert_channel_prevents_duplicate_watch_alert(self):
+        status = bot.resolve_market_watch_status(
+            {"market_context_code": "LONG_PRESSURE_ALIGNED"},
+            "WAIT_LONG",
+        )
+        self.assertEqual(status, "ENTRY_ALERT_ACTIVE")
+        self.assertFalse(bot.should_send_market_watch_update(status, None))
+
+    def test_repeated_context_is_suppressed_but_context_change_is_sent(self):
+        self.assertFalse(
+            bot.should_send_market_watch_update(
+                "SHORT_PRESSURE_ALIGNED",
+                "SHORT_PRESSURE_ALIGNED",
+            )
+        )
+        self.assertTrue(
+            bot.should_send_market_watch_update(
+                "LONG_PRESSURE_ALIGNED",
+                "SHORT_PRESSURE_ALIGNED",
+            )
+        )
+
+    def test_mixed_context_alerts_only_after_a_directional_context(self):
+        self.assertFalse(
+            bot.should_send_market_watch_update(
+                "MIXED_OR_UNCONFIRMED",
+                None,
+            )
+        )
+        self.assertTrue(
+            bot.should_send_market_watch_update(
+                "MIXED_OR_UNCONFIRMED",
+                "LONG_PRESSURE_ALIGNED",
+            )
+        )
+
+    def test_immediate_watch_message_is_not_an_entry_signal(self):
+        message = bot.format_immediate_market_watch_message(
+            {
+                "long": 2,
+                "short": 3,
+                "market_context_detail": "DMI و CVD فشار فروش را نشان می‌دهند.",
+            },
+            "SHORT_PRESSURE_ALIGNED",
+        )
+        self.assertIn("تمایل بازار: شورت", message)
+        self.assertIn("لانگ 2/5", message)
+        self.assertIn("شورت 3/5", message)
+        self.assertIn("نه سیگنال ورود", message)
+        self.assertIn("فعلاً وارد نشو", message)
+
+    def test_conflicting_context_is_called_out_explicitly(self):
+        message = bot.format_immediate_market_watch_message(
+            {"long": 2, "short": 2},
+            "SHORT_PRESSURE_VS_BULLISH_HIGHER_TF",
+        )
+        self.assertIn("فشار کوتاه‌مدت: شورت", message)
+        self.assertIn("تعارض", message)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

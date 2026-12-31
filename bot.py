@@ -373,6 +373,7 @@ except (TypeError, ValueError):
 CHAT_IDS = set()
 LAST_ALERT_STATUS = {}
 LAST_ALERT_SENT_AT = {}
+LAST_MARKET_WATCH_STATUS = {}
 HISTORY_LOCK = threading.Lock()
 DIAGNOSTICS_LOCK = threading.Lock()
 SHADOW_LOCK = threading.Lock()
@@ -399,6 +400,20 @@ INTERVAL_MS = {
 }
 # Repeat the current market state periodically even when no entry signal forms.
 MARKET_STATUS_UPDATE_INTERVAL_SECONDS = 15 * 60
+# Immediate market-watch alerts are independent of entry alerts and the
+# 15-minute full status report. Only meaningful context transitions are sent.
+MARKET_WATCH_CONTEXT_STATUSES = {
+    "LONG_PRESSURE_ALIGNED",
+    "SHORT_PRESSURE_ALIGNED",
+    "LONG_PRESSURE_VS_BEARISH_HIGHER_TF",
+    "SHORT_PRESSURE_VS_BULLISH_HIGHER_TF",
+    "HIGHER_TF_BULLISH_ONLY",
+    "HIGHER_TF_BEARISH_ONLY",
+    "MIXED_OR_UNCONFIRMED",
+}
+VALID_MARKET_WATCH_STATUSES = MARKET_WATCH_CONTEXT_STATUSES | {
+    "ENTRY_ALERT_ACTIVE",
+}
 RETRYABLE_HTTP_STATUSES = {408, 429, 500, 502, 503, 504}
 
 VALID_ALERT_STATUSES = {
@@ -516,6 +531,11 @@ def _write_state_locked():
             for chat_id, sent_at in LAST_ALERT_SENT_AT.items()
             if isinstance(sent_at, (int, float)) and math.isfinite(float(sent_at))
         },
+        "last_market_watch_status": {
+            str(int(chat_id)): str(status)
+            for chat_id, status in LAST_MARKET_WATCH_STATUS.items()
+            if status in VALID_MARKET_WATCH_STATUSES
+        },
     }
 
     temp_path = None
@@ -593,6 +613,17 @@ def load_state():
                 if math.isfinite(normalized_time) and normalized_time > 0:
                     loaded_sent_at[normalized_id] = normalized_time
 
+        loaded_market_watch_statuses = {}
+        raw_market_watch_statuses = payload.get("last_market_watch_status", {})
+        if isinstance(raw_market_watch_statuses, dict):
+            for chat_id, status in raw_market_watch_statuses.items():
+                try:
+                    normalized_id = int(chat_id)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(status, str) and status in VALID_MARKET_WATCH_STATUSES:
+                    loaded_market_watch_statuses[normalized_id] = status
+
         with STATE_LOCK:
             CHAT_IDS.clear()
             CHAT_IDS.update(loaded_chat_ids)
@@ -600,13 +631,16 @@ def load_state():
             LAST_ALERT_STATUS.update(loaded_statuses)
             LAST_ALERT_SENT_AT.clear()
             LAST_ALERT_SENT_AT.update(loaded_sent_at)
+            LAST_MARKET_WATCH_STATUS.clear()
+            LAST_MARKET_WATCH_STATUS.update(loaded_market_watch_statuses)
 
         logger.info(
             "state_restored chat_count=%d alert_status_count=%d "
-            "alert_timestamp_count=%d",
+            "alert_timestamp_count=%d market_watch_status_count=%d",
             len(CHAT_IDS),
             len(LAST_ALERT_STATUS),
             len(LAST_ALERT_SENT_AT),
+            len(LAST_MARKET_WATCH_STATUS),
         )
     except Exception:
         logger.exception("state_load_failed starting_with_in_memory_state")
@@ -638,6 +672,107 @@ def should_send_status_update(status, previous_status, last_sent_at, now=None):
     if not math.isfinite(last_sent) or not math.isfinite(current_time):
         return True
     return current_time - last_sent >= MARKET_STATUS_UPDATE_INTERVAL_SECONDS
+
+
+def resolve_market_watch_status(data, entry_status):
+    """Resolve an informational market-watch state without changing entry gates.
+
+    Existing directional WAIT/entry alerts already report their blocker
+    immediately, so this independent channel is used only while no entry
+    candidate is active.
+    """
+    if entry_status != "NO TRADE":
+        return "ENTRY_ALERT_ACTIVE"
+
+    context_code = str((data or {}).get("market_context_code") or "").upper()
+    if context_code in MARKET_WATCH_CONTEXT_STATUSES:
+        return context_code
+    return None
+
+
+def should_send_market_watch_update(status, previous_status):
+    """Send only when the informational market context meaningfully changes."""
+    if not status or status == previous_status:
+        return False
+    if status == "MIXED_OR_UNCONFIRMED":
+        return previous_status in MARKET_WATCH_CONTEXT_STATUSES - {
+            "MIXED_OR_UNCONFIRMED"
+        }
+    if status in MARKET_WATCH_CONTEXT_STATUSES:
+        return True
+    return False
+
+
+def set_market_watch_status(chat_id, status):
+    with STATE_LOCK:
+        LAST_MARKET_WATCH_STATUS[int(chat_id)] = str(status)
+        save_state()
+
+
+def format_immediate_market_watch_message(data, status):
+    """Short, informational alert for a newly detected directional context."""
+    data = data if isinstance(data, dict) else {}
+    status = str(status or "").upper()
+    labels = {
+        "LONG_PRESSURE_ALIGNED": (
+            "تمایل بازار: لانگ",
+            "فشار خرید در DMI و CVD هم‌جهت تشخیص داده شده است.",
+        ),
+        "SHORT_PRESSURE_ALIGNED": (
+            "تمایل بازار: شورت",
+            "فشار فروش در DMI و CVD هم‌جهت تشخیص داده شده است.",
+        ),
+        "LONG_PRESSURE_VS_BEARISH_HIGHER_TF": (
+            "فشار کوتاه‌مدت: لانگ",
+            "⚠️ این فشار با روند نزولی EMA در تایم‌فریم‌های بالاتر تعارض دارد.",
+        ),
+        "SHORT_PRESSURE_VS_BULLISH_HIGHER_TF": (
+            "فشار کوتاه‌مدت: شورت",
+            "⚠️ این فشار با روند صعودی EMA در تایم‌فریم‌های بالاتر تعارض دارد.",
+        ),
+        "HIGHER_TF_BULLISH_ONLY": (
+            "تمایل تایم‌فریم‌های بالاتر: لانگ",
+            "فشار خرید کوتاه‌مدت هنوز تأیید کامل نگرفته است.",
+        ),
+        "HIGHER_TF_BEARISH_ONLY": (
+            "تمایل تایم‌فریم‌های بالاتر: شورت",
+            "فشار فروش کوتاه‌مدت هنوز تأیید کامل نگرفته است.",
+        ),
+    }
+    if status == "MIXED_OR_UNCONFIRMED":
+        return (
+            "🟠 تغییر وضعیت پایش SOL\n"
+            "بازار وارد وضعیت ترکیبی شده و جهت غالب هم‌سو دیگر تأیید نیست.\n"
+            "فعلاً جهت قابل اتکایی برای ورود وجود ندارد."
+        )
+
+    heading, explanation = labels.get(
+        status,
+        ("وضعیت بازار: نامشخص", "جهت غالب فعلاً مشخص نیست."),
+    )
+
+    def score(value):
+        try:
+            return str(int(value))
+        except (TypeError, ValueError):
+            return "?"
+
+    context_detail = str(data.get("market_context_detail") or "").strip()
+    lines = [
+        "👀 هشدار فوری پایش SOL",
+        heading,
+        explanation,
+        (
+            f"امتیاز فعلی: لانگ {score(data.get('long'))}/5 | "
+            f"شورت {score(data.get('short'))}/5"
+        ),
+    ]
+    if context_detail:
+        lines.append(context_detail)
+    lines.append(
+        "⚠️ این پیام فقط هشدار وضعیت بازار است، نه سیگنال ورود؛ فعلاً وارد نشو."
+    )
+    return "\n".join(lines)
 
 
 def format_no_trade_market_status_message(data):
@@ -5458,6 +5593,34 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                 status = "NO TRADE"
 
             for chat_id in list(CHAT_IDS):
+                watch_status = resolve_market_watch_status(data, status)
+                previous_watch_status = LAST_MARKET_WATCH_STATUS.get(chat_id)
+                if watch_status is not None and watch_status != previous_watch_status:
+                    if should_send_market_watch_update(
+                        watch_status,
+                        previous_watch_status,
+                    ):
+                        try:
+                            watch_message = format_immediate_market_watch_message(
+                                data,
+                                watch_status,
+                            )
+                            await context.bot.send_message(
+                                chat_id=chat_id,
+                                text=watch_message,
+                                disable_web_page_preview=True,
+                            )
+                            logger.info(
+                                "market_watch_alert_sent context=%s previous=%s",
+                                watch_status,
+                                previous_watch_status,
+                            )
+                            set_market_watch_status(chat_id, watch_status)
+                        except Exception:
+                            logger.exception("market_watch_alert_send_failed")
+                    else:
+                        set_market_watch_status(chat_id, watch_status)
+
                 previous = LAST_ALERT_STATUS.get(chat_id)
                 last_sent_at = LAST_ALERT_SENT_AT.get(chat_id, 0.0)
                 if not should_send_status_update(
