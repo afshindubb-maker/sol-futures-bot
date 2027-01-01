@@ -64,6 +64,7 @@ from order_safety import (
 )
 from storage_paths import resolve_data_dir, resolve_asset_data_dir
 from asset_config import get_asset_config
+from capital_tracker import record_equity_snapshot, format_daily_performance
 from ai_provider import (
     complete_text as complete_ai_text,
     get_provider_config,
@@ -296,6 +297,7 @@ logger.info(
     "persistent_data_directory=%s trading_asset=%s",
     DATA_DIR, TRADING_ASSET,
 )
+EQUITY_HISTORY_FILE = os.path.join(DATA_DIR, "equity_history.json")
 HISTORY_FILE = os.path.join(DATA_DIR, "signals.csv")
 DIAGNOSTICS_FILE = os.path.join(DATA_DIR, "analysis_diagnostics.csv")
 SHADOW_FILE = os.path.join(DATA_DIR, "shadow_testing.csv")
@@ -1251,7 +1253,11 @@ def get_toobit_equity_snapshot(force_refresh=False):
         os.getenv("TOOBIT_API_KEY", "").strip()
         and os.getenv("TOOBIT_API_SECRET", "").strip()
     ):
-        return {"status": "NOT_CONFIGURED", "source": "NO_READ_ONLY_ACCOUNT_API"}
+        return {
+            "status": "NOT_CONFIGURED",
+            "source": "NO_READ_ONLY_ACCOUNT_API",
+            "daily_performance": {"status": "NOT_CONFIGURED"},
+        }
     now = time.time()
     with TOOBIT_EQUITY_LOCK:
         cached = TOOBIT_EQUITY_CACHE
@@ -1263,6 +1269,20 @@ def get_toobit_equity_snapshot(force_refresh=False):
             return dict(cached["data"])
     try:
         snapshot = parse_usdt_futures_equity(fetch_futures_balance())
+        try:
+            target_usdt = float(os.getenv("TRADING_DAILY_PROFIT_TARGET_USDT", "30"))
+        except (TypeError, ValueError):
+            target_usdt = 30.0
+        try:
+            loss_limit_usdt = float(os.getenv("TRADING_DAILY_LOSS_LIMIT_USDT", "10"))
+        except (TypeError, ValueError):
+            loss_limit_usdt = 10.0
+        snapshot["daily_performance"] = record_equity_snapshot(
+            EQUITY_HISTORY_FILE,
+            snapshot["equity_usdt"],
+            target_usdt=target_usdt,
+            loss_limit_usdt=loss_limit_usdt,
+        )
     except Exception as error:
         logger.warning(
             "toobit_equity_unavailable error_type=%s",
@@ -1272,6 +1292,7 @@ def get_toobit_equity_snapshot(force_refresh=False):
             "status": "ERROR",
             "source": "TOOBIT_READ_ONLY_FUTURES_BALANCE",
             "error_type": type(error).__name__,
+            "daily_performance": {"status": "ERROR"},
         }
     with TOOBIT_EQUITY_LOCK:
         TOOBIT_EQUITY_CACHE.update({
@@ -4543,6 +4564,9 @@ def analyze_market():
         )
         result["equity_source"] = equity_source
         result["equity_snapshot_status"] = equity_snapshot.get("status")
+        result["daily_performance"] = equity_snapshot.get(
+            "daily_performance", {"status": equity_snapshot.get("status")}
+        )
 
         result["leverage_plan"] = recommend_leverage(
             direction=result.get("direction"),
@@ -5813,6 +5837,9 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
         leverage_plan = data.get("leverage_plan") or {}
         if leverage_plan.get("status") == "CALCULATED":
             message += "\n━━━━━━━━━━━━━━\n" + format_leverage_plan(leverage_plan)
+        daily_performance = data.get("daily_performance")
+        if daily_performance:
+            message += "\n━━━━━━━━━━━━━━\n" + format_daily_performance(daily_performance)
 
         await _reply_in_chunks(update.message, message, reply_markup=MAIN_MENU)
     except Exception:
@@ -6093,6 +6120,9 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     leverage_plan = data.get("leverage_plan") or {}
                     if leverage_plan.get("status") == "CALCULATED":
                         message += "\n" + format_leverage_plan(leverage_plan)
+                    daily_performance = data.get("daily_performance")
+                    if daily_performance:
+                        message += "\n" + format_daily_performance(daily_performance)
                     await context.bot.send_message(
                         chat_id=chat_id,
                         text=message,
