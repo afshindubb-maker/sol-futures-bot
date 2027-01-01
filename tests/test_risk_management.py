@@ -67,7 +67,7 @@ class RiskManagementTests(unittest.TestCase):
             max_contracts=1_000_000,
         )
         self.assertEqual(plan["risk_budget_usdt"], 5.0)
-        self.assertAlmostEqual(plan["position_notional_usdt"], 333.0)
+        self.assertAlmostEqual(plan["position_notional_usdt"], 268.0)
         self.assertEqual(plan["sizing_status"], "ESTIMATED_FROM_CONFIGURED_EQUITY")
 
     def test_missing_direction_or_limits_never_guesses(self):
@@ -152,6 +152,10 @@ class RiskManagementTests(unittest.TestCase):
         self.assertAlmostEqual(
             plan["net_tp1_after_taker_fees_usdt"],
             plan["gross_tp1_profit_usdt"] - plan["estimated_round_trip_taker_fee_usdt"],
+        )
+        self.assertLessEqual(
+            plan["estimated_max_loss_including_fees_and_buffer_usdt"],
+            plan["risk_budget_usdt"],
         )
         self.assertFalse(plan["execution_enabled"])
 
