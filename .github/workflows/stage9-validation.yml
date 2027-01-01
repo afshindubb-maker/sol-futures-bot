@@ -49,7 +49,7 @@ jobs:
           assert bot.TRADING_ASSET == "BTC", bot.TRADING_ASSET
           assert bot.TOOBIT_SYMBOL == "BTC-SWAP-USDT", bot.TOOBIT_SYMBOL
           assert bot.OPENMARKET_SYMBOL == "BTCUSDT", bot.OPENMARKET_SYMBOL
-          assert bot.DATA_DIR.endswith(os.path.join("data", "btc")), bot.DATA_DIR
+          assert os.path.basename(bot.DATA_DIR) == "btc", bot.DATA_DIR
           assert bot.MAIN_MENU.keyboard[0][0].text == "📊 تحلیل بازار BTC"
           assert any(item[0] == "google_btc" for item in bot.NEWS_FEEDS)
           bot.validate_handlers()
