@@ -3965,6 +3965,8 @@ def analyze_market():
         order_book_future = executor.submit(get_toobit_order_book)
         recent_trades_future = executor.submit(get_toobit_recent_trades)
         risk_limits_future = executor.submit(get_toobit_risk_limits, TOOBIT_SYMBOL)
+        contract_spec_future = executor.submit(get_toobit_contract_spec, TOOBIT_SYMBOL)
+        equity_future = executor.submit(get_toobit_equity_snapshot)
 
         price = price_future.result()
         vwap_future = executor.submit(get_toobit_daily_vwap, price)
@@ -3991,8 +3993,8 @@ def analyze_market():
             btc_price = None
             logger.warning("toobit_btc_price_unavailable error_type=%s", type(error).__name__)
 
-        # Existing SOL OI/CVD are still mandatory for a SOL entry. BTC OI/CVD
-        # are supplemental context only and never replace SOL confirmations.
+        # OI/CVD always describe the configured primary market and remain
+        # mandatory components of its directional confirmation filters.
         oi_data = None
         cvd_data = None
         oi_error = None
@@ -4016,17 +4018,28 @@ def analyze_market():
                 cvd_error, getattr(response, "status_code", None),
             )
 
-        # BTC technical context and SOL/BTC correlation remain active. BTC
-        # OpenMarket OI/CVD are intentionally omitted from the frequent loop:
-        # they are supplemental only and do not affect SOL entry confirmation.
+        # For SOL, BTC is a secondary context market. In BTC-primary mode,
+        # no second BTC feed is fetched; the primary frames and primary OI/CVD
+        # are summarized separately to avoid self-correlation.
         btc_oi_data = None
         btc_cvd_data = None
 
         risk_limits_data = None
+        contract_spec_data = None
+        equity_snapshot = {"status": "NOT_CONFIGURED"}
         try:
             risk_limits_data = risk_limits_future.result()
         except Exception as error:
             logger.warning("toobit_risk_limits_unavailable error_type=%s", type(error).__name__)
+        try:
+            contract_spec_data = contract_spec_future.result()
+        except Exception as error:
+            logger.warning("toobit_contract_spec_unavailable error_type=%s", type(error).__name__)
+        try:
+            equity_snapshot = equity_future.result()
+        except Exception as error:
+            logger.warning("toobit_equity_unavailable error_type=%s", type(error).__name__)
+            equity_snapshot = {"status": "ERROR", "source": "TOOBIT_READ_ONLY_FUTURES_BALANCE"}
 
         order_book_data = None
         recent_trades_data = None
@@ -4478,14 +4491,55 @@ def analyze_market():
     # Dynamic leverage is a research/planning output only. The live exchange
     # ceiling is read from riskLimits; no account setting or order is changed.
     try:
-        try:
-            configured_equity = float(os.getenv("TRADING_EQUITY_USDT", ""))
-        except (TypeError, ValueError):
+        read_only_equity_configured = bool(
+            os.getenv("TOOBIT_API_KEY", "").strip()
+            and os.getenv("TOOBIT_API_SECRET", "").strip()
+        )
+        if equity_snapshot.get("status") == "OK":
+            configured_equity = equity_snapshot.get("equity_usdt")
+            available_margin = equity_snapshot.get("available_margin_usdt")
+            equity_source = equity_snapshot.get("source", "TOOBIT_READ_ONLY")
+        elif read_only_equity_configured:
+            # Do not silently use stale configured capital after a live balance
+            # request fails; omit sizing until the verified balance is available.
             configured_equity = None
+            available_margin = None
+            equity_source = "TOOBIT_EQUITY_UNAVAILABLE"
+        else:
+            try:
+                configured_equity = float(os.getenv("TRADING_EQUITY_USDT", "80"))
+            except (TypeError, ValueError):
+                configured_equity = 80.0
+            available_margin = configured_equity
+            equity_source = "CONFIGURED_INITIAL_EQUITY"
+
         try:
             configured_risk_pct = float(os.getenv("TRADING_RISK_BUDGET_PCT", "0.5"))
         except (TypeError, ValueError):
             configured_risk_pct = 0.5
+        try:
+            max_margin_usage_pct = float(os.getenv("TRADING_MAX_MARGIN_USAGE_PCT", "30"))
+        except (TypeError, ValueError):
+            max_margin_usage_pct = 30.0
+        try:
+            taker_fee_rate = float(os.getenv("TRADING_TAKER_FEE_RATE", "0.0008"))
+        except (TypeError, ValueError):
+            taker_fee_rate = 0.0008
+
+        contract_multiplier = (
+            contract_spec_data.get("contract_multiplier")
+            if isinstance(contract_spec_data, dict) else None
+        )
+        quantity_step = (
+            contract_quantity_step(contract_spec_data)
+            if isinstance(contract_spec_data, dict) else None
+        )
+        result["contract_spec_status"] = (
+            "OK" if contract_spec_data else "UNAVAILABLE"
+        )
+        result["equity_source"] = equity_source
+        result["equity_snapshot_status"] = equity_snapshot.get("status")
+
         result["leverage_plan"] = recommend_leverage(
             direction=result.get("direction"),
             price=price,
@@ -4498,7 +4552,21 @@ def analyze_market():
             risk_limits=risk_limits_data,
             target_asset=TRADING_ASSET,
             equity_usdt=configured_equity,
+            available_margin_usdt=available_margin,
+            equity_source=equity_source,
             risk_budget_pct=configured_risk_pct,
+            max_margin_usage_pct=max_margin_usage_pct,
+            contract_multiplier=contract_multiplier,
+            contract_quantity_step=quantity_step,
+            min_contracts=(
+                contract_spec_data.get("min_contracts")
+                if isinstance(contract_spec_data, dict) else None
+            ),
+            min_notional_usdt=(
+                contract_spec_data.get("min_notional_usdt")
+                if isinstance(contract_spec_data, dict) else None
+            ),
+            taker_fee_rate=taker_fee_rate,
         )
     except Exception as error:
         logger.warning("dynamic_leverage_plan_failed error_type=%s", type(error).__name__)
