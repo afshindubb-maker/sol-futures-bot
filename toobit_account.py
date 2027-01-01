@@ -144,6 +144,42 @@ def fetch_futures_balance(**auth):
     return _as_list(payload, "futures balance")
 
 
+def parse_usdt_futures_equity(balance_rows):
+    """Extract realized-wallet equity and free margin from a read-only balance response.
+
+    Unrealized PnL is reported separately and is deliberately not added to the
+    compounding equity figure. Realized PnL and fees already reflected in the
+    wallet balance are therefore carried into the next position-sizing cycle.
+    """
+    rows = _as_list(balance_rows, "futures balance")
+    balance = next(
+        (
+            row for row in rows
+            if isinstance(row, dict)
+            and str(row.get("coin", "")).upper() == "USDT"
+        ),
+        None,
+    )
+    if balance is None:
+        raise ToobitAccountError("USDT futures balance row is unavailable")
+
+    wallet_balance = _safe_number(balance.get("balance"))
+    available_balance = _safe_number(balance.get("availableBalance"))
+    unrealized_pnl = _safe_number(balance.get("crossUnRealizedPnl"))
+    if wallet_balance is None or wallet_balance <= 0:
+        raise ToobitAccountError("USDT futures wallet balance is missing or invalid")
+
+    return {
+        "status": "OK",
+        "equity_usdt": wallet_balance,
+        "wallet_balance_usdt": wallet_balance,
+        "available_margin_usdt": available_balance,
+        "unrealized_pnl_usdt": unrealized_pnl,
+        "equity_basis": "REALIZED_WALLET_BALANCE_EXCLUDES_UNREALIZED_PNL",
+        "source": "TOOBIT_READ_ONLY_FUTURES_BALANCE",
+    }
+
+
 def fetch_positions(symbol, **auth):
     payload = signed_get(
         "/api/v1/futures/positions",
