@@ -334,7 +334,7 @@ DIAGNOSTICS_FIELDS = [
     "trend_strength_5m_ok", "trend_strength_15m_ok",
     "long_dmi_5m_ok", "long_dmi_15m_ok",
     "short_dmi_5m_ok", "short_dmi_15m_ok",
-    "oi_available", "oi_change_sol_pct", "oi_change_usd_pct",
+    "oi_available", "oi_change_base_pct", "oi_change_sol_pct", "oi_change_usd_pct",
     "oi_interval_bias", "oi_rising_intervals", "oi_falling_intervals",
     "long_oi_ok", "short_oi_ok", "oi_error", "oi_cache_hit",
     "cvd_available", "cvd_net_delta_pct", "cvd_direction",
@@ -358,7 +358,7 @@ SHADOW_FIELDS = [
     "long_score", "short_score", "volume_ok", "volume_ratio",
     "vwap_position", "adx_5m", "adx_15m",
     "long_dmi_ok", "short_dmi_ok",
-    "oi_available", "oi_change_sol_pct", "oi_interval_bias",
+    "oi_available", "oi_change_base_pct", "oi_change_sol_pct", "oi_interval_bias",
     "long_oi_ok", "short_oi_ok",
     "cvd_available", "cvd_net_delta_pct", "cvd_direction",
     "long_cvd_ok", "short_cvd_ok",
@@ -1079,6 +1079,7 @@ def save_diagnostics(data):
         "short_dmi_5m_ok": data.get("short_dmi_5m_ok"),
         "short_dmi_15m_ok": data.get("short_dmi_15m_ok"),
         "oi_available": data.get("oi_available"),
+        "oi_change_base_pct": data.get("oi_change_base_pct"),
         "oi_change_sol_pct": data.get("oi_change_sol_pct"),
         "oi_change_usd_pct": data.get("oi_change_usd_pct"),
         "oi_interval_bias": data.get("oi_interval_bias"),
@@ -2594,7 +2595,7 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
     else:
         sl_1_5atr = None
         tp1_1_5atr = None
-    oi_pct = data.get("oi_change_sol_pct", "")
+    oi_pct = data.get("oi_change_base_pct", data.get("oi_change_sol_pct", ""))
     cvd_pct = data.get("cvd_net_delta_pct", "")
     btc_context = data.get("btc_context") if isinstance(data.get("btc_context"), dict) else {}
     btc_oi = btc_context.get("oi") if isinstance(btc_context.get("oi"), dict) else {}
@@ -2629,7 +2630,8 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
         "long_dmi_ok": data.get("long_dmi_ok", ""),
         "short_dmi_ok": data.get("short_dmi_ok", ""),
         "oi_available": data.get("oi_available", ""),
-        "oi_change_sol_pct": oi_pct,
+        "oi_change_base_pct": oi_pct,
+        "oi_change_sol_pct": data.get("oi_change_sol_pct", "") if TRADING_ASSET == "SOL" else "",
         "oi_interval_bias": data.get("oi_interval_bias", ""),
         "long_oi_ok": data.get("long_oi_ok", ""),
         "short_oi_ok": data.get("short_oi_ok", ""),
@@ -4264,7 +4266,6 @@ def analyze_market():
     if oi_data:
         result.update({
             "oi_change_base_pct": float(oi_data["change_oi_base_pct"]),
-            "oi_change_sol_pct": float(oi_data["change_oi_base_pct"]),
             "oi_change_usd_pct": _optional_finite_float(
                 oi_data.get("change_oi_usd_pct")
             ),
@@ -4272,6 +4273,8 @@ def analyze_market():
             "oi_rising_intervals": int(oi_data["rising_intervals"]),
             "oi_falling_intervals": int(oi_data["falling_intervals"]),
         })
+        if TRADING_ASSET == "SOL":
+            result["oi_change_sol_pct"] = result["oi_change_base_pct"]
     if cvd_data:
         result.update({
             "cvd_net_delta_usd": float(cvd_data["net_delta_usd"]),
@@ -4395,7 +4398,7 @@ def analyze_market():
             context={
                 key: result.get(key) for key in (
                     "vwap_position", "vwap_distance_pct", "oi_available",
-                    "oi_change_sol_pct", "oi_interval_bias", "cvd_available",
+                    "oi_change_base_pct", "oi_change_sol_pct", "oi_interval_bias", "cvd_available",
                     "cvd_net_delta_pct", "cvd_direction", "long_confirmation",
                     "short_confirmation", "news_fresh", "news_bias",
                     "news_verified_bias", "news_highest_severity",
@@ -4664,6 +4667,7 @@ def _build_ai_context():
             "cvd_positive_intervals": analysis.get("cvd_positive_intervals"),
             "cvd_negative_intervals": analysis.get("cvd_negative_intervals"),
             "min_directional_score": 4,
+            "oi_change_base_pct": rounded_metric("oi_change_base_pct", 3),
             "oi_change_sol_pct": rounded_metric("oi_change_sol_pct", 3),
             "oi_change_usd_pct": rounded_metric("oi_change_usd_pct", 3),
             "oi_interval_bias": analysis.get("oi_interval_bias"),
@@ -4825,7 +4829,7 @@ def _call_openai_assistant(chat_id, user_text):
         # reach the model; otherwise broad "latest status" wording silently
         # bypasses the conversation and returns the same fixed snapshot.
         if bot_related and _is_market_snapshot_question(user_text):
-            answer = format_ai_market_snapshot(context_snapshot)
+            answer = format_ai_market_snapshot(context_snapshot, ASSET_DISPLAY)
             logger.info(
                 "ai_local_market_summary chat_id=%s source=latest_analysis reason=provider_unconfigured",
                 chat_id,
@@ -4996,7 +5000,7 @@ def _call_openai_assistant(chat_id, user_text):
                 # repair context. Raw JSON keys and boolean values were leaking
                 # into Beam's Persian prose and triggering the language guard.
                 localized_snapshot = (
-                    format_ai_market_snapshot(context_snapshot)
+                    format_ai_market_snapshot(context_snapshot, ASSET_DISPLAY)
                     if isinstance(context_snapshot, dict)
                     else "دادهٔ ساختاریافتهٔ بازار در دسترس نیست."
                 )
@@ -5071,7 +5075,7 @@ def _call_openai_assistant(chat_id, user_text):
                     answer = (
                         "مدل نتوانست پاسخ آزادِ قابل اتکایی تولید کند؛ "
                         "بنابراین خلاصهٔ فارسیِ مستند زیر از داده‌های ثبت‌شدهٔ ربات ارائه می‌شود.\n\n"
-                        + format_ai_market_snapshot(context_snapshot)
+                        + format_ai_market_snapshot(context_snapshot, ASSET_DISPLAY)
                     )
                     logger.warning(
                         "ai_persian_repair_fallback_used source=local_market_snapshot output_chars=%d",
@@ -5761,14 +5765,14 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if data["short_cvd_ok"] and not data["short_oi_ok"]:
                 if not data["oi_available"]:
                     message += "• جریان سفارش: CVD فشار فروش را نشان می‌دهد، اما داده OI در دسترس نیست.\n"
-                elif data.get("oi_change_sol_pct", 0.0) < 0:
+                elif data.get("oi_change_base_pct", data.get("oi_change_sol_pct", 0.0)) < 0:
                     message += "• جریان سفارش: CVD فشار فروش را نشان می‌دهد، اما OI خام در بازه بررسی کاهش یافته است؛ رشد موقعیت‌های باز تأیید نشده.\n"
                 else:
                     message += "• جریان سفارش: CVD فشار فروش را نشان می‌دهد، اما افزایش OI در بیشتر بازه‌ها تأیید نشده است.\n"
             elif data["long_cvd_ok"] and not data["long_oi_ok"]:
                 if not data["oi_available"]:
                     message += "• جریان سفارش: CVD فشار خرید را نشان می‌دهد، اما داده OI در دسترس نیست.\n"
-                elif data.get("oi_change_sol_pct", 0.0) < 0:
+                elif data.get("oi_change_base_pct", data.get("oi_change_sol_pct", 0.0)) < 0:
                     message += "• جریان سفارش: CVD فشار خرید را نشان می‌دهد، اما OI خام در بازه بررسی کاهش یافته است؛ رشد موقعیت‌های باز تأیید نشده.\n"
                 else:
                     message += "• جریان سفارش: CVD فشار خرید را نشان می‌دهد، اما افزایش OI در بیشتر بازه‌ها تأیید نشده است.\n"
