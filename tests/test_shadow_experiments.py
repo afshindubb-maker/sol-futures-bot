@@ -167,7 +167,9 @@ class ShadowExperimentTests(unittest.TestCase):
                      long_dmi_ok="TRUE", long_cvd_ok="TRUE"),
         ]
 
-        episodes = group_directional_confirmation_episodes(rows)
+        episodes = group_directional_confirmation_episodes(
+            rows, max_gap_seconds=10 * 60
+        )
 
         by_direction = {
             episode[0]["direction"]: [row["sample_id"] for row in episode]
