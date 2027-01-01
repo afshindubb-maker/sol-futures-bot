@@ -369,7 +369,7 @@ def format_news_report(
     items = select_news_items(news_context, max_items=max_items)
     if not items:
         return (
-            "📰 بولتن خبری SOL و بازار رمزارز\n"
+            f"📰 بولتن خبری {asset_display} و بازار رمزارز\n"
             f"منابع سالم: {_fa_digits(news_context.get('healthy_sources', 0))} از {_fa_digits(6)}\n"
             "در بازه ۷۲ ساعت اخیر خبر مهم و قابل‌نمایش با معیارهای اعتبار فعلی پیدا نشد."
         )
