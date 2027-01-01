@@ -14,7 +14,8 @@ def record_equity_snapshot(
     *,
     timestamp=None,
     target_usdt=30.0,
-    loss_limit_usdt=10.0,
+    loss_limit_usdt=None,
+    loss_limit_pct=2.0,
 ):
     """Persist realized-wallet equity and calculate a rolling 24-hour balance delta."""
     try:
@@ -32,11 +33,16 @@ def record_equity_snapshot(
         raise ValueError("timestamp must be finite and positive")
 
     target = float(target_usdt)
-    loss_limit = float(loss_limit_usdt)
+    loss_pct = float(loss_limit_pct)
+    fixed_loss_limit = None
+    if loss_limit_usdt is not None:
+        fixed_loss_limit = float(loss_limit_usdt)
+        if not math.isfinite(fixed_loss_limit) or fixed_loss_limit <= 0:
+            raise ValueError("loss_limit_usdt must be positive")
     if not math.isfinite(target) or target <= 0:
         raise ValueError("target_usdt must be positive")
-    if not math.isfinite(loss_limit) or loss_limit <= 0:
-        raise ValueError("loss_limit_usdt must be positive")
+    if not math.isfinite(loss_pct) or not 0 < loss_pct <= 10:
+        raise ValueError("loss_limit_pct must be greater than 0 and no more than 10")
 
     snapshots = []
     try:
@@ -80,7 +86,8 @@ def record_equity_snapshot(
             "target_usdt": target,
             "remaining_to_target_usdt": None,
             "target_reached": False,
-            "loss_limit_usdt": loss_limit,
+            "loss_limit_usdt": fixed_loss_limit if fixed_loss_limit is not None else equity * loss_pct / 100.0,
+            "loss_limit_pct": loss_pct if fixed_loss_limit is None else None,
             "loss_limit_reached": False,
             "samples": len(snapshots),
             "measurement_basis": "WALLET_BALANCE_DELTA_DEPOSITS_AND_WITHDRAWALS_AFFECT_RESULT",
@@ -90,7 +97,13 @@ def record_equity_snapshot(
         baseline_candidates,
         key=lambda item: float(item["timestamp"]),
     )
-    change = equity - float(baseline["equity_usdt"])
+    baseline_equity = float(baseline["equity_usdt"])
+    change = equity - baseline_equity
+    loss_limit = (
+        fixed_loss_limit
+        if fixed_loss_limit is not None
+        else baseline_equity * loss_pct / 100.0
+    )
     return {
         "status": "READY",
         "current_equity_usdt": equity,
@@ -101,6 +114,7 @@ def record_equity_snapshot(
         "remaining_to_target_usdt": max(0.0, target - change),
         "target_reached": change >= target,
         "loss_limit_usdt": loss_limit,
+        "loss_limit_pct": loss_pct if fixed_loss_limit is None else None,
         "loss_limit_reached": change <= -loss_limit,
         "samples": len(snapshots),
         "measurement_basis": "WALLET_BALANCE_DELTA_DEPOSITS_AND_WITHDRAWALS_AFFECT_RESULT",
@@ -137,6 +151,8 @@ def format_daily_performance(report):
     else:
         lines.append(f"باقی‌مانده تا هدف: {remaining:.2f} USDT؛ ورود اجباری نیست.")
     if report.get("loss_limit_reached"):
-        lines.append("هشدار: حد زیان ۲۴ ساعته رد شده؛ ورود جدید باید متوقف شود.")
+        lines.append(
+            f"هشدار: حد زیان ۲۴ ساعته ({report['loss_limit_usdt']:.2f} USDT) رد شده؛ ورود جدید باید متوقف شود."
+        )
     lines.append("مبنای سنجش، تغییر موجودی کیف پول است؛ واریز/برداشت نیز بر آن اثر می‌گذارد.")
     return "\n".join(lines)
