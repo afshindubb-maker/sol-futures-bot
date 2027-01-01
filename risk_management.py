@@ -218,7 +218,10 @@ def recommend_leverage(
         "initial_margin_estimate_usdt": None,
         "actual_stop_loss_risk_usdt": None,
         "estimated_round_trip_taker_fee_usdt": None,
+        "execution_buffer_pct": None,
+        "execution_buffer_reserve_usdt": None,
         "estimated_max_loss_including_taker_fees_usdt": None,
+        "estimated_max_loss_including_fees_and_buffer_usdt": None,
         "gross_tp1_profit_usdt": None,
         "gross_tp2_profit_usdt": None,
         "gross_tp3_profit_usdt": None,
@@ -263,9 +266,22 @@ def recommend_leverage(
         result["sizing_status"] = "INVALID_TAKER_FEE_SETTING"
         return result
 
+    execution_reserve_pct = _finite(execution_buffer_pct)
+    if execution_reserve_pct is None or not 0 <= execution_reserve_pct <= 2:
+        result["sizing_status"] = "INVALID_EXECUTION_BUFFER_SETTING"
+        return result
+
+    # Position sizing reserves capacity for the stop distance, both taker fees,
+    # and a modest execution buffer. This keeps the modeled loss at or below
+    # the configured risk budget before funding costs (which remain excluded).
+    total_risk_cost_pct = stop_pct + (2.0 * fee_rate) + (execution_reserve_pct / 100.0)
+    if not math.isfinite(total_risk_cost_pct) or total_risk_cost_pct <= 0:
+        result["sizing_status"] = "INVALID_RISK_COST"
+        return result
+
     risk_budget = equity * risk_pct / 100.0
     margin_budget = available * margin_usage_pct / 100.0
-    risk_sized_notional = risk_budget / stop_pct
+    risk_sized_notional = risk_budget / total_risk_cost_pct
     required_leverage = max(1, int(math.ceil(risk_sized_notional / margin_budget)))
     recommended = min(context_ceiling, required_leverage)
     margin_limited_notional = margin_budget * recommended
@@ -326,6 +342,8 @@ def recommend_leverage(
     actual_notional = planned_quantity_base * price_value
     actual_risk = actual_notional * stop_pct
     round_trip_fees = actual_notional * fee_rate * 2.0
+    execution_buffer_reserve = actual_notional * execution_reserve_pct / 100.0
+    total_modeled_loss = actual_risk + round_trip_fees + execution_buffer_reserve
     gross_tp1 = actual_risk
     gross_tp2 = 2.0 * actual_risk
     gross_tp3 = 3.0 * actual_risk
@@ -337,7 +355,10 @@ def recommend_leverage(
         "initial_margin_estimate_usdt": actual_notional / recommended,
         "actual_stop_loss_risk_usdt": actual_risk,
         "estimated_round_trip_taker_fee_usdt": round_trip_fees,
+        "execution_buffer_pct": execution_reserve_pct,
+        "execution_buffer_reserve_usdt": execution_buffer_reserve,
         "estimated_max_loss_including_taker_fees_usdt": actual_risk + round_trip_fees,
+        "estimated_max_loss_including_fees_and_buffer_usdt": total_modeled_loss,
         "gross_tp1_profit_usdt": gross_tp1,
         "gross_tp2_profit_usdt": gross_tp2,
         "gross_tp3_profit_usdt": gross_tp3,
@@ -411,8 +432,10 @@ def format_leverage_plan(plan):
         lines.extend([
             f"• کارمزد رفت‌وبرگشت تخمینی با نرخ Taker: "
             f"{plan['estimated_round_trip_taker_fee_usdt']:.3f} USDT",
-            f"• زیان تخمینی تا SL با کارمزد: "
-            f"{plan['estimated_max_loss_including_taker_fees_usdt']:.3f} USDT",
+            f"• ذخیرهٔ اجرایی اندازه‌گذاری ({plan['execution_buffer_pct']:.2f}%): "
+            f"{plan['execution_buffer_reserve_usdt']:.3f} USDT",
+            f"• زیان مدل‌شده تا SL با کارمزد و ذخیرهٔ اجرا: "
+            f"{plan['estimated_max_loss_including_fees_and_buffer_usdt']:.3f} USDT",
             f"• سود خالص تخمینی TP1/TP2/TP3 پس از کارمزد: "
             f"{plan['net_tp1_after_taker_fees_usdt']:.3f} / "
             f"{plan['net_tp2_after_taker_fees_usdt']:.3f} / "
