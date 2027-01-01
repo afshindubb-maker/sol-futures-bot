@@ -3050,7 +3050,7 @@ def _news_clean_text(value, limit=1200):
 
 # Only standard crypto asset tickers may remain in Latin script in a Persian
 # headline. Company names, publisher labels, and RSS metadata must be Persian.
-NEWS_HEADLINE_VALIDATION_VERSION = 11
+NEWS_HEADLINE_VALIDATION_VERSION = 12
 
 
 # Keep Nemotron as the primary free news model. Use Beam only as a one-shot
@@ -3061,6 +3061,9 @@ FREEAI_NEWS_MODEL = "cheaperinference/nemotron-3.5-lightning-free"
 # the concise visible-answer token budget.
 FREEAI_ASSISTANT_FAST_MODEL = "cheaperinference/nemotron-3.5-lightning-free"
 FREEAI_NEWS_REPAIR_MODEL = "cheaperinference/beam-contributor"
+# A temporary provider outage should delay a retry, not permanently reject the
+# headline for the lifetime of the current validation version.
+NEWS_HEADLINE_REQUEST_RETRY_COOLDOWN_SECONDS = 15 * 60
 
 NEWS_ALLOWED_HEADLINE_TICKERS = {
     "SOL", "BTC", "ETH", "BNB", "XRP", "ADA", "DOGE", "TON",
@@ -3369,7 +3372,10 @@ def _news_deduplicate(items):
                         match["title_fa_translation_version"] = item.get("title_fa_translation_version", 0)
                         match.pop("title_fa_rejected", None)
                         match.pop("title_fa_rejected_version", None)
-                elif item.get("title_fa_rejected"):
+                        match.pop("title_fa_rejected_reason", None)
+                        match.pop("title_fa_retry_after_ts", None)
+                        match.pop("title_fa_last_error", None)
+                else:
                     try:
                         cached_version = int(item.get("title_fa_rejected_version", 0) or 0)
                     except (TypeError, ValueError, OverflowError):
@@ -3382,8 +3388,22 @@ def _news_deduplicate(items):
                         not _news_is_valid_persian_headline(match.get("title_fa", ""))
                         and cached_version > match_version
                     ):
-                        match["title_fa_rejected"] = True
+                        match["title_fa_rejected"] = bool(item.get("title_fa_rejected"))
                         match["title_fa_rejected_version"] = cached_version
+                        if item.get("title_fa_rejected_reason"):
+                            match["title_fa_rejected_reason"] = item["title_fa_rejected_reason"]
+
+                    # Preserve a still-active cooldown after a transient AI
+                    # provider/network failure for the exact same article.
+                    cached_retry_after = _news_safe_timestamp(
+                        item.get("title_fa_retry_after_ts")
+                    )
+                    match_retry_after = _news_safe_timestamp(
+                        match.get("title_fa_retry_after_ts")
+                    )
+                    if cached_retry_after > max(time.time(), match_retry_after):
+                        match["title_fa_retry_after_ts"] = cached_retry_after
+                        match["title_fa_last_error"] = item.get("title_fa_last_error", "")
 
             if item.get("source_domain") and item["source_domain"] not in match["publisher_domains"]:
                 match["publisher_domains"].append(item["source_domain"])
@@ -3726,31 +3746,48 @@ def _news_compact_summary(item, limit=145):
 
 
 def _translate_news_headlines(items, max_items=5):
-    """Translate selected RSS headlines as plain Persian text, with one repair attempt."""
-    if not items or not is_ai_configured():
+    """Translate selected RSS headlines as Persian, with one content repair attempt."""
+    if not items:
+        logger.info("news_headline_translation_queue skipped=empty_items")
+        return 0
+    if not is_ai_configured():
+        logger.warning("news_headline_translation_queue skipped=ai_not_configured")
         return 0
 
-    candidates = [
+    displayable = [
         item for item in items
         if isinstance(item, dict)
         and _news_is_displayable(item)
         and _news_clean_text(item.get("title", ""), 220)
     ]
-    candidates.sort(key=_news_display_rank, reverse=True)
-    # Remove already translated or rejected items before applying the per-refresh
-    # limit. Otherwise the same rejected top headlines can starve the queue and
-    # prevent lower-ranked, still-untranslated stories from ever being attempted.
+    displayable.sort(key=_news_display_rank, reverse=True)
+    now_ts = time.time()
+    already_valid = [
+        item for item in displayable
+        if item.get("title_fa_translation_version") == NEWS_HEADLINE_VALIDATION_VERSION
+        and _news_is_valid_persian_headline(item.get("title_fa", ""), item.get("title", ""))
+    ]
+    rejected_current = [
+        item for item in displayable
+        if item.get("title_fa_rejected_version") == NEWS_HEADLINE_VALIDATION_VERSION
+    ]
+    in_cooldown = [
+        item for item in displayable
+        if _news_safe_timestamp(item.get("title_fa_retry_after_ts")) > now_ts
+    ]
     candidates = [
-        item for item in candidates
-        if item.get("title_fa_rejected_version") != NEWS_HEADLINE_VALIDATION_VERSION
+        item for item in displayable
+        if item not in already_valid
+        and item not in rejected_current
+        and _news_safe_timestamp(item.get("title_fa_retry_after_ts")) <= now_ts
         and (
             item.get("title_fa_translation_version") != NEWS_HEADLINE_VALIDATION_VERSION
             or not _news_is_valid_persian_headline(item.get("title_fa", ""), item.get("title", ""))
         )
     ]
-    # Give never-attempted headlines first chance. Old rejected or stale Persian
-    # translations remain eligible, but cannot occupy the entire refresh budget
-    # while newly arrived stories wait behind them.
+    # Newly arrived headlines get priority. Old validator rejections are retried
+    # once after a validation-version change; transient provider failures retry
+    # after their cooldown rather than being permanently rejected.
     fresh_candidates = [
         item for item in candidates
         if not item.get("title_fa")
@@ -3760,9 +3797,17 @@ def _translate_news_headlines(items, max_items=5):
     retry_candidates = [
         item for item in candidates if item not in fresh_candidates
     ]
-    candidates = (fresh_candidates + retry_candidates)[
-        :max(0, min(8, int(max_items)))
-    ]
+    eligible_count = len(candidates)
+    fresh_count = len(fresh_candidates)
+    retry_count = len(retry_candidates)
+    selected_count = max(0, min(8, int(max_items)))
+    candidates = (fresh_candidates + retry_candidates)[:selected_count]
+    logger.info(
+        "news_headline_translation_queue total=%d displayable=%d valid_current=%d "
+        "rejected_current=%d retry_cooldown=%d eligible=%d fresh=%d retry=%d selected=%d",
+        len(items), len(displayable), len(already_valid), len(rejected_current),
+        len(in_cooldown), eligible_count, fresh_count, retry_count, len(candidates),
+    )
     if not candidates:
         return 0
 
@@ -3824,6 +3869,8 @@ def _translate_news_headlines(items, max_items=5):
         title_fa = ""
         reason = ""
         invalid_tokens = []
+        request_failed = False
+        request_error_type = ""
         try:
             raw = complete_ai_text(
                 instructions,
@@ -3851,25 +3898,32 @@ def _translate_news_headlines(items, max_items=5):
                         **repair_options,
                     )
                     retry_title = _plain_headline(retry_raw)
-                    retry_reason, retry_tokens = _news_persian_headline_rejection(retry_title, source_title)
-                    if retry_title:
+                    if not retry_title:
+                        request_failed = True
+                        request_error_type = "EmptyRepairOutput"
+                    else:
+                        retry_reason, retry_tokens = _news_persian_headline_rejection(retry_title, source_title)
                         title_fa = retry_title
                         reason = retry_reason
                         invalid_tokens = retry_tokens
                 except Exception as retry_exc:
+                    request_failed = True
+                    request_error_type = type(retry_exc).__name__
                     logger.warning(
                         "news_headline_translation_retry_failed id=%s error_type=%s",
                         item_id,
-                        type(retry_exc).__name__,
+                        request_error_type,
                     )
         except Exception as exc:
             title_fa = ""
             reason = "translation_request_failed"
             invalid_tokens = []
+            request_failed = True
+            request_error_type = type(exc).__name__
             logger.warning(
                 "news_headline_translation_item_failed id=%s error_type=%s",
                 item_id,
-                type(exc).__name__,
+                request_error_type,
             )
 
         if title_fa and not reason:
@@ -3877,12 +3931,34 @@ def _translate_news_headlines(items, max_items=5):
             item["title_fa_translation_version"] = NEWS_HEADLINE_VALIDATION_VERSION
             item.pop("title_fa_rejected", None)
             item.pop("title_fa_rejected_version", None)
+            item.pop("title_fa_rejected_reason", None)
+            item.pop("title_fa_retry_after_ts", None)
+            item.pop("title_fa_last_error", None)
             translated += 1
+        elif request_failed:
+            item.pop("title_fa", None)
+            item.pop("title_fa_translation_version", None)
+            item["title_fa_rejected"] = True
+            item["title_fa_rejected_reason"] = "temporary_provider_failure"
+            item["title_fa_retry_after_ts"] = (
+                time.time() + NEWS_HEADLINE_REQUEST_RETRY_COOLDOWN_SECONDS
+            )
+            item["title_fa_last_error"] = request_error_type or "unknown"
+            logger.warning(
+                "news_headline_translation_deferred id=%s reason=provider_failure "
+                "retry_after_seconds=%d error_type=%s",
+                item_id,
+                NEWS_HEADLINE_REQUEST_RETRY_COOLDOWN_SECONDS,
+                request_error_type or "unknown",
+            )
         else:
             item.pop("title_fa", None)
             item.pop("title_fa_translation_version", None)
             item["title_fa_rejected"] = True
             item["title_fa_rejected_version"] = NEWS_HEADLINE_VALIDATION_VERSION
+            item["title_fa_rejected_reason"] = reason or "missing_or_invalid_translation"
+            item.pop("title_fa_retry_after_ts", None)
+            item.pop("title_fa_last_error", None)
             logger.warning(
                 "news_headline_translation_rejected id=%s reason=%s latin_fragments=%s",
                 item_id,
