@@ -119,6 +119,53 @@ def group_shadow_waves(rows, max_gap_seconds=WAVE_GAP_SECONDS):
     return groups
 
 
+
+def group_directional_confirmation_episodes(rows, max_gap_seconds=WAVE_GAP_SECONDS):
+    """Group uninterrupted same-direction runs with both DMI and CVD confirmed.
+
+    OI is deliberately excluded: these are directional DMI+CVD pressure
+    episodes, not the full OI+CVD entry confirmation. A false or unavailable
+    directional check closes that direction's current episode. Opposite-side
+    candidates use an independent timeline and cannot split it.
+    """
+    try:
+        max_gap_seconds = float(max_gap_seconds)
+    except (TypeError, ValueError):
+        max_gap_seconds = WAVE_GAP_SECONDS
+    if not math.isfinite(max_gap_seconds) or max_gap_seconds < 0:
+        max_gap_seconds = WAVE_GAP_SECONDS
+
+    ordered = []
+    for index, row in enumerate(rows):
+        stamp = _utc_timestamp(row.get("candle_close_time_utc"))
+        direction = str(row.get("direction") or "").strip().upper()
+        if stamp is None or direction not in {"LONG", "SHORT"}:
+            continue
+        ordered.append((stamp, index, direction, row))
+
+    active_by_direction = {}
+    episodes = []
+    for stamp, _, direction, row in sorted(
+        ordered, key=lambda item: (item[0], item[1])
+    ):
+        suffix = direction.lower()
+        dmi_ok = _flag(row.get(f"{suffix}_dmi_ok"))
+        cvd_ok = _flag(row.get(f"{suffix}_cvd_ok"))
+        if not (dmi_ok and cvd_ok):
+            active_by_direction.pop(direction, None)
+            continue
+
+        active = active_by_direction.get(direction)
+        if active is None or stamp - active[0] > max_gap_seconds:
+            episode = [row]
+            episodes.append(episode)
+        else:
+            episode = active[1]
+            episode.append(row)
+        active_by_direction[direction] = (stamp, episode)
+
+    return episodes
+
 def _wave_anchors(rows):
     """Return one first-sample representative for every directional wave."""
     return [group[0] for group in group_shadow_waves(rows)]
@@ -343,9 +390,9 @@ def format_shadow_experiment_report(analysis):
         "━━━━━━━━━━━━━━",
         (
             f"رکورد خام: {analysis['raw_rows']} | "
-            f"موج مستقل: {analysis['independent_waves']}"
+            f"خوشهٔ موجی: {analysis['independent_waves']}"
         ),
-        "در هر موج فقط اولین نامزد شمرده می‌شود.",
+        "در هر خوشه فقط اولین نامزد شمرده می‌شود؛ این خوشه‌بندی به‌تنهایی استقلال آماری کامل را تضمین نمی‌کند.",
         (
             "همهٔ نسخه‌ها به‌جز شرطی که آزمایش می‌شود، "
             "VWAP، DMI و تأیید جهت‌دار OI+CVD را حفظ می‌کنند."
@@ -360,7 +407,7 @@ def format_shadow_experiment_report(analysis):
     for variant in analysis["variants"]:
         lines.append(
             f"🔹 {variant['name']} — عبور از فیلتر: "
-            f"{variant['passed_waves']} از {analysis['independent_waves']} موج"
+            f"{variant['passed_waves']} از {analysis['independent_waves']} خوشه"
         )
         for horizon in HORIZONS:
             stats = variant["horizons"][f"{horizon}m"]
@@ -379,13 +426,13 @@ def format_shadow_experiment_report(analysis):
     blocker_reports = analysis.get("blocker_breakdown", [])
     if blocker_reports:
         lines.extend([
-            "🔎 عملکرد موج‌ها بر اساس علت رد موتور اصلی:",
-            "هر موج فقط یک‌بار شمرده شده؛ مثبت/منفی بر اساس بازده خالص است.",
+            "🔎 عملکرد خوشه‌های موجی بر اساس علت رد موتور اصلی:",
+            "هر خوشه فقط یک‌بار شمرده شده؛ مثبت/منفی بر اساس بازده خالص است.",
         ])
         for blocker in blocker_reports:
             directions = blocker["directions"]
             lines.append(
-                f"• {blocker['blocker']}: {blocker['waves']} موج "
+                f"• {blocker['blocker']}: {blocker['waves']} خوشه "
                 f"(لانگ {directions['long']} | شورت {directions['short']})"
             )
             for horizon in HORIZONS:
@@ -416,7 +463,7 @@ def format_shadow_experiment_report(analysis):
                 if not directional["waves"]:
                     continue
                 lines.append(
-                    f"  ↳ {direction_label}: {directional['waves']} موج"
+                    f"  ↳ {direction_label}: {directional['waves']} خوشه"
                 )
                 for horizon in HORIZONS:
                     stats = directional["horizons"][f"{horizon}m"]
