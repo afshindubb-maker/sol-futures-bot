@@ -17,6 +17,7 @@ def record_equity_snapshot(
     target_usdt=30.0,
     loss_limit_usdt=None,
     loss_limit_pct=2.0,
+    sample_interval_seconds=300,
 ):
     """Persist realized-wallet equity and calculate a rolling 24-hour balance delta."""
     try:
@@ -35,6 +36,9 @@ def record_equity_snapshot(
 
     target = float(target_usdt)
     loss_pct = float(loss_limit_pct)
+    sample_interval = float(sample_interval_seconds)
+    if not math.isfinite(sample_interval) or not 0 < sample_interval <= 3600:
+        raise ValueError("sample_interval_seconds must be between 0 and 3600")
     fixed_loss_limit = None
     if loss_limit_usdt is not None:
         fixed_loss_limit = float(loss_limit_usdt)
@@ -62,17 +66,21 @@ def record_equity_snapshot(
         # A corrupt history must never turn into a guessed PnL figure.
         snapshots = []
 
-    snapshots.append({"timestamp": now, "equity_usdt": equity})
     cutoff = now - RETENTION_SECONDS
     snapshots = [
         item for item in snapshots
         if cutoff <= float(item["timestamp"]) <= now
     ]
     snapshots.sort(key=lambda item: float(item["timestamp"]))
-
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump({"version": 1, "snapshots": snapshots}, handle, ensure_ascii=False)
+    should_persist = (
+        not snapshots
+        or now - float(snapshots[-1]["timestamp"]) >= sample_interval
+    )
+    if should_persist:
+        snapshots.append({"timestamp": now, "equity_usdt": equity})
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "snapshots": snapshots}, handle, ensure_ascii=False)
 
     baseline_candidates = [
         item for item in snapshots
