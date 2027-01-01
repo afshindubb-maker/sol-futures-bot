@@ -4679,9 +4679,34 @@ def _build_ai_context():
                 "disclaimer": raw_confluence.get("note"),
             }
 
+        raw_daily_performance = analysis.get("daily_performance")
+        daily_performance = None
+        if isinstance(raw_daily_performance, dict):
+            daily_performance = {
+                "status": raw_daily_performance.get("status"),
+                "change_24h_usdt": rounded_metric_from_value(
+                    raw_daily_performance.get("change_24h_usdt"), 2
+                ),
+                "target_usdt": rounded_metric_from_value(
+                    raw_daily_performance.get("target_usdt"), 2
+                ),
+                "remaining_to_target_usdt": rounded_metric_from_value(
+                    raw_daily_performance.get("remaining_to_target_usdt"), 2
+                ),
+                "target_reached": raw_daily_performance.get("target_reached"),
+                "loss_limit_usdt": rounded_metric_from_value(
+                    raw_daily_performance.get("loss_limit_usdt"), 2
+                ),
+                "loss_limit_reached": raw_daily_performance.get("loss_limit_reached"),
+                "measurement_basis": raw_daily_performance.get("measurement_basis"),
+            }
+
         safe_analysis = {
             "price": rounded_metric("price", 4),
             "final_direction": analysis.get("direction"),
+            "daily_guard_status": analysis.get("daily_guard_status"),
+            "daily_performance": daily_performance,
+            "equity_snapshot_status": analysis.get("equity_snapshot_status"),
             "technical_direction": analysis.get("technical_direction"),
             "base_direction": analysis.get("base_direction"),
             "market_bias": analysis.get("bias"),
@@ -4907,6 +4932,8 @@ def _call_openai_assistant(chat_id, user_text):
         "در latest_analysis، فیلدهای long_score و short_score امتیاز تکنیکال لانگ و شورت هستند، نه تعداد معاملات یا تعداد سیگنال‌های ثبت‌شده؛ "
         "هرگز آن‌ها را به‌عنوان شمارش معاملات گزارش نکن و نام آن‌ها را به واژه دیگری مثل length تبدیل نکن. "
         "final_direction وضعیت نهایی ربات است؛ technical_direction و base_direction زمینه تکنیکال را نشان می‌دهند و این سه را با هم اشتباه نگیر. "
+        "اگر daily_guard_status برابر PROFIT_TARGET_REACHED یا LOSS_LIMIT_REACHED است، final_direction برابر NO TRADE به‌علت قفل روزانه است؛ این را با نبود نامزد تکنیکال اشتباه نگیر و هرگز پیشنهاد نکن قفل روزانه دور زده شود. "
+        "daily_performance فقط وقتی status برابر READY است تغییر موجودی ۲۴ ساعته را نشان می‌دهد؛ در حالت BASELINE_STALE یا COLLECTING_24H_BASELINE عدد سود یا ضرر نساز. "
         "volume_confirmed فقط وضعیت تأیید حجم است؛ از روی آن به‌تنهایی جهت ورود نساز. "
         "در signal_confluence، مقدار status وضعیت هم‌گرایی است؛ reasons تنها دلایل صریح ثبت‌شده‌اند و disclaimer فقط هشدار عمومی است، نه دلیل NOT_APPLICABLE. "
         "اگر status برابر NOT_APPLICABLE است و technical_direction یا base_direction برابر LONG یا SHORT نیست، هم‌گرایی اصلاً ارزیابی نشده چون نامزد جهت‌دار وجود ندارد؛ در این حالت آن را به کمبود حجم یا CVD نسبت نده و دلیل تازه نساز. "
