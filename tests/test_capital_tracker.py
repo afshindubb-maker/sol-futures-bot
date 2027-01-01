@@ -47,5 +47,35 @@ class CapitalTrackerTests(unittest.TestCase):
                 )
 
 
+
+    def test_default_daily_loss_limit_is_two_percent_of_24h_baseline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "equity.json")
+            record_equity_snapshot(path, 80, timestamp=1_800_000_000)
+            within_limit = record_equity_snapshot(
+                path, 78.5, timestamp=1_800_000_000 + 86_500
+            )
+            self.assertAlmostEqual(within_limit["loss_limit_usdt"], 1.6)
+            self.assertFalse(within_limit["loss_limit_reached"])
+
+            beyond_limit = record_equity_snapshot(
+                path, 78.3, timestamp=1_800_000_000 + 86_600
+            )
+            self.assertTrue(beyond_limit["loss_limit_reached"])
+
+    def test_explicit_fixed_daily_loss_limit_overrides_percentage_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "equity.json")
+            record_equity_snapshot(
+                path, 80, timestamp=1_800_000_000, loss_limit_usdt=3
+            )
+            result = record_equity_snapshot(
+                path, 78, timestamp=1_800_000_000 + 86_500,
+                loss_limit_usdt=3,
+            )
+            self.assertEqual(result["loss_limit_usdt"], 3)
+            self.assertFalse(result["loss_limit_reached"])
+            self.assertIsNone(result["loss_limit_pct"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
