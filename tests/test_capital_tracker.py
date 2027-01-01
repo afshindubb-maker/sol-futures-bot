@@ -91,5 +91,21 @@ class CapitalTrackerTests(unittest.TestCase):
             self.assertFalse(result["loss_limit_reached"])
             self.assertIn("خط مبنای موجودی قدیمی است", format_daily_performance(result))
 
+
+    def test_equity_snapshots_are_persisted_at_five_minute_intervals(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "equity.json")
+            first = record_equity_snapshot(path, 80, timestamp=1_800_000_000)
+            second = record_equity_snapshot(
+                path, 81, timestamp=1_800_000_060
+            )
+            self.assertEqual(first["samples"], 1)
+            self.assertEqual(second["samples"], 1)
+            self.assertEqual(second["current_equity_usdt"], 81)
+            third = record_equity_snapshot(
+                path, 82, timestamp=1_800_000_300
+            )
+            self.assertEqual(third["samples"], 2)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
