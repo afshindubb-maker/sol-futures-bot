@@ -130,7 +130,7 @@ class RiskManagementTests(unittest.TestCase):
             contract_multiplier=0.1,
             contract_quantity_step=0.1,
             min_contracts=0.1,
-            min_notional_usdt=5,
+            max_contracts=1000,
             taker_fee_rate=0.0008,
         )
         self.assertEqual(plan["sizing_status"], "ESTIMATED_FROM_LIVE_EQUITY")
@@ -162,6 +162,7 @@ class RiskManagementTests(unittest.TestCase):
             contract_multiplier=0.001,
             contract_quantity_step=0.1,
             min_contracts=1000,
+            max_contracts=1000000,
         )
         self.assertEqual(plan["sizing_status"], "BELOW_MINIMUM_CONTRACT")
         self.assertFalse(plan["execution_enabled"])
