@@ -8,6 +8,7 @@ from shadow_experiments import (
     analyze_shadow_variants,
     build_shadow_experiment_report,
     group_shadow_waves,
+    group_directional_confirmation_episodes,
 )
 
 
@@ -139,6 +140,89 @@ class ShadowExperimentTests(unittest.TestCase):
         )
         self.assertEqual(analyze_shadow_variants(rows)["independent_waves"], 2)
 
+    def test_dmi_cvd_confirmation_episodes_split_when_either_check_fails(self):
+        rows = [
+            make_row(0, sample_id="confirmed-0", long_dmi_ok="TRUE", long_cvd_ok="TRUE"),
+            make_row(5, sample_id="cvd-lost", long_dmi_ok="TRUE", long_cvd_ok="FALSE"),
+            make_row(10, sample_id="confirmed-10", long_dmi_ok="TRUE", long_cvd_ok="TRUE"),
+            make_row(15, sample_id="dmi-lost", long_dmi_ok="FALSE", long_cvd_ok="TRUE"),
+            make_row(20, sample_id="confirmed-20", long_dmi_ok="TRUE", long_cvd_ok="TRUE"),
+        ]
+
+        episodes = group_directional_confirmation_episodes(rows)
+
+        self.assertEqual(
+            [[row["sample_id"] for row in episode] for episode in episodes],
+            [["confirmed-0"], ["confirmed-10"], ["confirmed-20"]],
+        )
+
+    def test_opposite_direction_does_not_split_confirmation_episode(self):
+        rows = [
+            make_row(0, sample_id="long-0", direction="LONG",
+                     long_dmi_ok="TRUE", long_cvd_ok="TRUE"),
+            make_row(5, sample_id="short-5", direction="SHORT",
+                     long_dmi_ok="FALSE", long_cvd_ok="FALSE",
+                     short_dmi_ok="TRUE", short_cvd_ok="TRUE"),
+            make_row(10, sample_id="long-10", direction="LONG",
+                     long_dmi_ok="TRUE", long_cvd_ok="TRUE"),
+        ]
+
+        episodes = group_directional_confirmation_episodes(
+            rows, max_gap_seconds=10 * 60
+        )
+
+        by_direction = {
+            episode[0]["direction"]: [row["sample_id"] for row in episode]
+            for episode in episodes
+        }
+        self.assertEqual(by_direction["LONG"], ["long-0", "long-10"])
+        self.assertEqual(by_direction["SHORT"], ["short-5"])
+
+    def test_missing_five_minute_sample_splits_confirmation_episode(self):
+        rows = [
+            make_row(0, sample_id="confirmed-0",
+                     long_dmi_ok="TRUE", long_cvd_ok="TRUE"),
+            make_row(10, sample_id="confirmed-10",
+                     long_dmi_ok="TRUE", long_cvd_ok="TRUE"),
+        ]
+
+        episodes = group_directional_confirmation_episodes(rows)
+
+        self.assertEqual(
+            [[row["sample_id"] for row in episode] for episode in episodes],
+            [["confirmed-0"], ["confirmed-10"]],
+        )
+
+    def test_sample_csv_confirmation_pattern_forms_four_diagnostic_episodes(self):
+        confirmation = [
+            False, False, True, True, False, True, False,
+            True, False, False, False, False, True, True,
+        ]
+        rows = [
+            make_row(
+                index * 5,
+                sample_id=f"btc-{index}",
+                direction="LONG",
+                long_dmi_ok="TRUE",
+                long_cvd_ok="TRUE" if confirmed else "FALSE",
+            )
+            for index, confirmed in enumerate(confirmation)
+        ]
+
+        episodes = group_directional_confirmation_episodes(rows)
+
+        self.assertEqual(len(episodes), 4)
+        self.assertEqual(sum(len(episode) for episode in episodes), 6)
+        self.assertEqual(
+            [[row["sample_id"] for row in episode] for episode in episodes],
+            [
+                ["btc-2", "btc-3"],
+                ["btc-5"],
+                ["btc-7"],
+                ["btc-12", "btc-13"],
+            ],
+        )
+
     def test_variants_relax_only_the_selected_gate(self):
         result = analyze_shadow_variants(self.rows)
         self.assertEqual(result["raw_rows"], 6)
@@ -248,8 +332,8 @@ class ShadowExperimentTests(unittest.TestCase):
                 writer.writerows(self.rows)
 
             report = build_shadow_experiment_report(path)
-        self.assertIn("موج مستقل: 5", report)
-        self.assertIn("عملکرد موج‌ها بر اساس علت رد موتور اصلی", report)
+        self.assertIn("خوشهٔ موجی: 5", report)
+        self.assertIn("عملکرد خوشه‌های موجی بر اساس علت رد موتور اصلی", report)
         self.assertIn("حجم تأیید نشده", report)
         self.assertIn("↳ لانگ", report)
         self.assertIn("نمایندهٔ تمام وضعیت‌های بازار نیست", report)
