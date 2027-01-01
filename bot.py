@@ -1644,7 +1644,7 @@ def _fetch_openmarket_open_interest(raw_symbol=OPENMARKET_SYMBOL, include_usd=Fa
                 }
         return records
 
-    # Raw OI is the only OI input used by the SOL entry gate. Fetch the
+    # Raw OI is the primary-asset input used by the entry gate. Fetch the
     # USD-normalized series only for the explicit diagnostic command.
     raw_records = fetch_oi(base_params)
     usd_records = {}
@@ -2108,7 +2108,7 @@ async def openmarket_cvd_test(update: Update, context: ContextTypes.DEFAULT_TYPE
             time.gmtime(data["end_timestamp"]),
         )
         message = (
-            "✅ تحلیل جریان سفارش SOL\n"
+            f"✅ تحلیل جریان سفارش {ASSET_DISPLAY}\n"
             "━━━━━━━━━━━━━━\n"
             f"صرافی: {data['exchange']}\n"
             f"نماد: {data['symbol']}\n"
@@ -3004,9 +3004,16 @@ def _news_classify_article(article):
 
     ticker_context = bool(re.search(r"(?<![a-z0-9])(?:btc|eth|sol)(?![a-z0-9])", text))
     crypto_context = any(term in text for term in NEWS_CRYPTO_CONTEXT_TERMS) or ticker_context
-    has_sol = bool(re.search(r"(?<![a-z0-9])(?:solana|\$sol|sol)(?![a-z0-9])", text))
-    if has_sol:
-        entity = "SOLANA"
+    if TRADING_ASSET == "SOL":
+        has_primary_asset = bool(
+            re.search(r"(?<![a-z0-9])(?:solana|\$sol|sol)(?![a-z0-9])", text)
+        )
+    else:
+        has_primary_asset = bool(
+            re.search(r"(?<![a-z0-9])(?:bitcoin|\$btc|btc)(?![a-z0-9])", text)
+        )
+    if has_primary_asset:
+        entity = TRADING_ASSET_CONFIG["news_entity"]
     else:
         entity = "CRYPTO_MARKET" if crypto_context else "GENERAL"
         if crypto_context:
@@ -3015,7 +3022,7 @@ def _news_classify_article(article):
                     entity = candidate
                     break
 
-    relevant = crypto_context or has_sol
+    relevant = crypto_context or has_primary_asset
     if not relevant:
         # A generic company breach/dump is not a crypto-market security event.
         category = "GENERAL"
@@ -3030,19 +3037,19 @@ def _news_classify_article(article):
             relevance = "CRYPTO_SECURITY"
         elif any(term in text for term in ("sec ", "cftc", "regulation", "regulator", "lawsuit", "court", "ban", "sanction")):
             category = "REGULATION"
-            relevance = "SOL_DIRECT" if entity == "SOLANA" else "CRYPTO_MARKET"
+            relevance = TRADING_ASSET_CONFIG["direct_relevance"] if entity == TRADING_ASSET_CONFIG["news_entity"] else "CRYPTO_MARKET"
         elif "etf" in text:
             category = "ETF"
-            relevance = "SOL_DIRECT" if entity == "SOLANA" else "CRYPTO_MARKET"
+            relevance = TRADING_ASSET_CONFIG["direct_relevance"] if entity == TRADING_ASSET_CONFIG["news_entity"] else "CRYPTO_MARKET"
         elif any(term in text for term in ("outage", "network down", "block production", "validator", "congestion")):
             category = "NETWORK"
-            relevance = "SOL_DIRECT" if entity == "SOLANA" else "CRYPTO_MARKET"
+            relevance = TRADING_ASSET_CONFIG["direct_relevance"] if entity == TRADING_ASSET_CONFIG["news_entity"] else "CRYPTO_MARKET"
         elif positive_hits:
             category = "ADOPTION"
-            relevance = "SOL_DIRECT" if entity == "SOLANA" else "CRYPTO_MARKET"
+            relevance = TRADING_ASSET_CONFIG["direct_relevance"] if entity == TRADING_ASSET_CONFIG["news_entity"] else "CRYPTO_MARKET"
         else:
             category = "MARKET"
-            relevance = "SOL_DIRECT" if entity == "SOLANA" else "CRYPTO_MARKET"
+            relevance = TRADING_ASSET_CONFIG["direct_relevance"] if entity == TRADING_ASSET_CONFIG["news_entity"] else "CRYPTO_MARKET"
 
         if security_hits and secret_hits and any(
             term in text for term in (
@@ -3384,7 +3391,7 @@ def _is_verified_sol_security_risk(item):
         return False
 
     entity = str(item.get("entity") or "").strip().upper()
-    if entity == "SOLANA":
+    if entity == TRADING_ASSET_CONFIG["news_entity"]:
         return True
 
     # A generic market-wide breach is a hard stop only at CRITICAL severity
@@ -3538,6 +3545,7 @@ def _news_display_rank(item):
     }
     relevance_order = {
         "SOL_DIRECT": 3,
+        "BTC_DIRECT": 3,
         "CRYPTO_SECURITY": 2,
         "CRYPTO_MARKET": 1,
     }
@@ -4190,8 +4198,8 @@ def analyze_market():
             "cvd_negative_intervals": int(cvd_data["negative_intervals"]),
         })
 
-    # BTC trend and cross-asset behavior are recorded as research context only.
-    # This additional layer does not alter any existing SOL entry condition.
+    # BTC cross-market context is research-only for SOL; BTC-primary mode
+    # uses its own trend and flow data without adding a self-referential vote.
     if TRADING_ASSET == "BTC":
         from cross_market import summarize_primary_bitcoin_context
         btc_context = summarize_primary_bitcoin_context(
@@ -4418,6 +4426,7 @@ def analyze_market():
             adx_15m=float(b["adx"]),
             btc_context=btc_context,
             risk_limits=risk_limits_data,
+            target_asset=TRADING_ASSET,
             equity_usdt=configured_equity,
             risk_budget_pct=configured_risk_pct,
         )
@@ -4695,7 +4704,7 @@ def _call_openai_assistant(chat_id, user_text):
     wants_web_search = _user_requests_web_search(user_text)
     instructions = (
         f"تو یک دستیار هوشمند عمومی با تخصص ویژه در تحلیل فیوچرز {ASSET_NAME_FA} هستی و در ربات تحلیل فیوچرز {ASSET_NAME_FA} تعبیه شده‌ای؛ "
-        "تمرکز تخصصی تو توضیح و تحلیل داده‌های همین ربات و بازار SOL است، اما به پرسش‌های عمومی و موضوعات دیگر نیز پاسخ می‌دهی. "
+        f"تمرکز تخصصی تو توضیح و تحلیل داده‌های همین ربات و بازار {ASSET_DISPLAY} است، اما به پرسش‌های عمومی و موضوعات دیگر نیز پاسخ می‌دهی. "
         "زبان پاسخ را مطابق زبان غالب پیام کاربر انتخاب کن. اگر کاربر فارسی می‌نویسد، تمام نثر پاسخ باید فقط فارسی معیار، روان و طبیعی باشد؛ "
         "ورود تصادفی واژه‌ها یا جمله‌های ترکیبی از زبان‌های دیگر، از جمله ترکی یا مجاری، ممنوع است. "
         "فقط نام‌های خاص، مخفف‌های فنی شناخته‌شده و کدهای ثابت مانند SOL، BTC، RSI، EMA، MACD، VWAP، ADX، DMI، OI، CVD، "
@@ -5491,8 +5500,8 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"فاصله از VWAP: {data['vwap_distance_pct']:+.3f}%\n"
             f"موقعیت قیمت: {position_text}\n"
             "━━━━━━━━━━━━━━\n"
-            "📈 تأیید OpenMarket (بازه یک‌ساعته)\n"
-            + (f"تغییر OI خام: {data['oi_change_sol_pct']:+.3f}% | روند بازه‌ها: {data['oi_interval_bias']}\n" if data["oi_available"] else "OI: داده در دسترس نیست\n")
+            f"📈 تأیید OpenMarket برای {ASSET_DISPLAY} (بازه یک‌ساعته)\n"
+            + (f"تغییر OI خام ({ASSET_DISPLAY}): {data['oi_change_base_pct']:+.3f}% | روند بازه‌ها: {data['oi_interval_bias']}\n" if data["oi_available"] else "OI: داده در دسترس نیست\n")
             + (f"CVD خالص: {data['cvd_net_delta_pct']:+.3f}% | جهت: {data['cvd_direction']}\n" if data["cvd_available"] else "CVD: داده در دسترس نیست\n")
             + f"تأیید OI لانگ: {'بله' if data['long_oi_ok'] else 'خیر'} | شورت: {'بله' if data['short_oi_ok'] else 'خیر'}\n"
             + f"تأیید CVD لانگ: {'بله' if data['long_cvd_ok'] else 'خیر'} | شورت: {'بله' if data['short_cvd_ok'] else 'خیر'}\n"
