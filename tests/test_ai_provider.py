@@ -1063,5 +1063,16 @@ class AIProviderTests(unittest.TestCase):
         self.assertNotIn("English summary", message)
 
 
+
+    def test_persian_bitcoin_question_is_bot_related_and_uses_market_snapshot_context(self):
+        question = "وضعیت فعلی بازار بیت کوین چطور است؟"
+        self.assertTrue(bot._is_bot_related_question(question))
+        self.assertTrue(bot._is_market_snapshot_question(question))
+
+    def test_persian_bitcoin_now_price_question_is_snapshot_intent(self):
+        question = "قیمت بیت‌کوین الان چقدر است؟"
+        self.assertTrue(bot._is_bot_related_question(question))
+        self.assertTrue(bot._is_market_snapshot_question(question))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
