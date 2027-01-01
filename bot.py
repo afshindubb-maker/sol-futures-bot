@@ -1462,14 +1462,30 @@ def get_toobit_daily_vwap(current_price=None):
             f"{len(records)} از {len(expected_times)} کندل دریافت شد"
         )
 
-    total_base_volume = sum(
+    # Toobit perpetual kline base-volume is expressed in contract units.
+    # Convert contracts to underlying BTC/SOL using the live exchange multiplier
+    # before calculating VWAP. Never infer or hard-code the multiplier.
+    contract_spec = get_toobit_contract_spec(TOOBIT_SYMBOL)
+    try:
+        contract_multiplier = float(contract_spec["contract_multiplier"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise ValueError("ضریب قرارداد برای محاسبه VWAP معتبر نیست") from None
+    if not math.isfinite(contract_multiplier) or contract_multiplier <= 0:
+        raise ValueError("ضریب قرارداد برای محاسبه VWAP معتبر نیست")
+
+    total_contract_volume = sum(
         item["base_volume"] for item in records.values()
     )
+    total_base_volume = total_contract_volume * contract_multiplier
     total_quote_volume = sum(
         item["quote_volume"] for item in records.values()
     )
 
-    if total_base_volume <= 0 or total_quote_volume <= 0:
+    if (
+        total_contract_volume <= 0
+        or total_base_volume <= 0
+        or total_quote_volume <= 0
+    ):
         raise ValueError("حجم معاملات برای محاسبه VWAP کافی نیست")
 
     vwap = total_quote_volume / total_base_volume
@@ -1498,6 +1514,8 @@ def get_toobit_daily_vwap(current_price=None):
         "distance_pct": distance_pct,
         "position": position,
         "base_volume_base": total_base_volume,
+        "base_volume_contracts": total_contract_volume,
+        "contract_multiplier": contract_multiplier,
         "base_volume_sol": total_base_volume,  # legacy compatibility alias
         "quote_volume_usdt": total_quote_volume,
         "candles_received": len(records),
