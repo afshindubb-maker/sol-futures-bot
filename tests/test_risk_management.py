@@ -114,5 +114,57 @@ class RiskManagementTests(unittest.TestCase):
         self.assertAlmostEqual(plan["risk_budget_usdt"], 0.4)
 
 
+
+    def test_contract_quantity_margin_cap_and_net_tp_fees(self):
+        plan = recommend_leverage(
+            direction="LONG", price=100, atr=1,
+            long_score=5, short_score=0, adx_5m=35, adx_15m=32,
+            btc_context={"sol_alignment": "BTC_PRIMARY_ASSET"},
+            risk_limits=self.limits,
+            target_asset="BTC",
+            equity_usdt=1000,
+            available_margin_usdt=50,
+            equity_source="TOOBIT_READ_ONLY_FUTURES_BALANCE",
+            risk_budget_pct=0.5,
+            max_margin_usage_pct=20,
+            contract_multiplier=0.1,
+            contract_quantity_step=0.1,
+            min_contracts=0.1,
+            min_notional_usdt=5,
+            taker_fee_rate=0.0008,
+        )
+        self.assertEqual(plan["sizing_status"], "ESTIMATED_FROM_LIVE_EQUITY")
+        self.assertLessEqual(plan["initial_margin_estimate_usdt"], 10.0)
+        self.assertGreater(plan["contract_quantity"], 0)
+        self.assertAlmostEqual(
+            plan["position_quantity_base"],
+            plan["contract_quantity"] * 0.1,
+        )
+        self.assertAlmostEqual(
+            plan["position_notional_usdt"],
+            plan["position_quantity_base"] * 100,
+        )
+        self.assertGreater(plan["estimated_round_trip_taker_fee_usdt"], 0)
+        self.assertAlmostEqual(
+            plan["net_tp1_after_taker_fees_usdt"],
+            plan["gross_tp1_profit_usdt"] - plan["estimated_round_trip_taker_fee_usdt"],
+        )
+        self.assertFalse(plan["execution_enabled"])
+
+    def test_contract_below_exchange_minimum_fails_closed(self):
+        plan = recommend_leverage(
+            direction="LONG", price=100, atr=1,
+            long_score=5, short_score=0, adx_5m=35, adx_15m=32,
+            btc_context={}, risk_limits=self.limits,
+            target_asset="BTC",
+            equity_usdt=80,
+            risk_budget_pct=0.5,
+            contract_multiplier=0.001,
+            contract_quantity_step=0.1,
+            min_contracts=1000,
+        )
+        self.assertEqual(plan["sizing_status"], "BELOW_MINIMUM_CONTRACT")
+        self.assertFalse(plan["execution_enabled"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
