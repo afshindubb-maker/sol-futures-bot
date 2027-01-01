@@ -132,6 +132,16 @@ def _common_quantity_step(first, second):
     return Decimal(math.lcm(first_int, second_int)) / scale
 
 
+def contract_quantity_step(contract_spec):
+    """Return the common exchange-valid step for quantities expressed in contracts."""
+    if not isinstance(contract_spec, dict):
+        raise ValueError("Contract specification is unavailable")
+    return _common_quantity_step(
+        contract_spec.get("step_contracts"),
+        contract_spec.get("min_trade_precision"),
+    )
+
+
 def _fmt_decimal(value):
     text = format(value, "f")
     if "." in text:
