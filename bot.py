@@ -3589,7 +3589,7 @@ def get_news_context():
         block_reason = "دریافت خبر تازه در دسترس نیست؛ تا بازیابی منبع خبری ورود جدید متوقف می‌ماند."
     elif verified_security_risk:
         block_reason = (
-            "رویداد امنیتی شدید و تأییدشده مستقیماً مرتبط با سولانا یا یک رخداد بحرانی فراگیر است."
+            f"رویداد امنیتی شدید و تأییدشده مستقیماً مرتبط با {ASSET_NAME_FA} یا یک رخداد بحرانی فراگیر است."
         )
     else:
         block_reason = ""
@@ -4376,7 +4376,7 @@ def analyze_market():
         "analysis_complete direction=%s bias=%s market_context=%s "
         "long_score=%d short_score=%d volume_ok=%s "
         "vwap_position=%s vwap_distance_pct=%.3f "
-        "oi_available=%s oi_change_sol_pct=%s oi_interval_bias=%s "
+        "oi_available=%s oi_change_base_pct=%s oi_interval_bias=%s "
         "cvd_available=%s cvd_delta_pct=%s cvd_direction=%s "
         "oi_cache_hit=%s cvd_cache_hit=%s "
         "adx_5m=%.2f adx_15m=%.2f trend_strength_ok=%s "
@@ -4388,7 +4388,7 @@ def analyze_market():
         "long_confirmation=%s short_confirmation=%s",
         direction, bias, market_context_code, long_score, short_score, volume_ok,
         result["vwap_position"], result["vwap_distance_pct"],
-        oi_available, result.get("oi_change_sol_pct"),
+        oi_available, result.get("oi_change_base_pct"),
         result.get("oi_interval_bias"), cvd_available,
         result.get("cvd_net_delta_pct"), result.get("cvd_direction"),
         result["oi_cache_hit"], result["cvd_cache_hit"],
