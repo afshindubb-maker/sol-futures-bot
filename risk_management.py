@@ -300,20 +300,28 @@ def recommend_leverage(
 
     raw_contracts = planned_quantity_base / multiplier
     planned_contracts = _floor_contract_quantity(raw_contracts, quantity_step)
-    if planned_contracts is not None and planned_contracts > max_qty:
+    if planned_contracts is None or planned_contracts <= 0:
+        result["sizing_status"] = "INVALID_CONTRACT_QUANTITY"
+        return result
+
+    if planned_contracts > max_qty:
         planned_contracts = _floor_contract_quantity(max_qty, quantity_step)
         result["exchange_quantity_limit_applied"] = True
-        if planned_contracts is None or planned_contracts <= 0:
-            result["sizing_status"] = "INVALID_CONTRACT_QUANTITY"
-            return result
-        if min_qty is not None and planned_contracts < min_qty:
-            result.update({
-                "contract_quantity": planned_contracts,
-                "position_quantity_base": planned_contracts * multiplier,
-                "sizing_status": "BELOW_MINIMUM_CONTRACT",
-            })
-            return result
-        planned_quantity_base = planned_contracts * multiplier
+    if planned_contracts is None or planned_contracts <= 0:
+        result["sizing_status"] = "INVALID_CONTRACT_QUANTITY"
+        return result
+
+    if planned_contracts < min_qty:
+        result.update({
+            "contract_quantity": planned_contracts,
+            "position_quantity_base": planned_contracts * multiplier,
+            "sizing_status": "BELOW_MINIMUM_CONTRACT",
+        })
+        return result
+
+    # Convert the exchange-valid contract count back to underlying units,
+    # including all precision rounding, before calculating risk and fees.
+    planned_quantity_base = planned_contracts * multiplier
 
     actual_notional = planned_quantity_base * price_value
     actual_risk = actual_notional * stop_pct
