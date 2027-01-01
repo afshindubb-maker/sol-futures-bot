@@ -3372,6 +3372,9 @@ def _news_deduplicate(items):
                         match["title_fa_translation_version"] = item.get("title_fa_translation_version", 0)
                         match.pop("title_fa_rejected", None)
                         match.pop("title_fa_rejected_version", None)
+                        match.pop("title_fa_rejected_reason", None)
+                        match.pop("title_fa_retry_after_ts", None)
+                        match.pop("title_fa_last_error", None)
                 else:
                     try:
                         cached_version = int(item.get("title_fa_rejected_version", 0) or 0)
@@ -3895,8 +3898,11 @@ def _translate_news_headlines(items, max_items=5):
                         **repair_options,
                     )
                     retry_title = _plain_headline(retry_raw)
-                    retry_reason, retry_tokens = _news_persian_headline_rejection(retry_title, source_title)
-                    if retry_title:
+                    if not retry_title:
+                        request_failed = True
+                        request_error_type = "EmptyRepairOutput"
+                    else:
+                        retry_reason, retry_tokens = _news_persian_headline_rejection(retry_title, source_title)
                         title_fa = retry_title
                         reason = retry_reason
                         invalid_tokens = retry_tokens
