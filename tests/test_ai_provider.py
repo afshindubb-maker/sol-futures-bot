@@ -927,9 +927,9 @@ class AIProviderTests(unittest.TestCase):
             "title_fa_rejected": True,
             "title_fa_rejected_version": old_version,
         }
-        with patch("bot.is_ai_configured", return_value=True), \\
-             patch("bot.complete_ai_text", return_value="کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد") as complete, \\
-             patch("bot._news_is_displayable", return_value=True), \\
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", return_value="کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد") as complete, \
+             patch("bot._news_is_displayable", return_value=True), \
              patch("bot._news_display_rank", return_value=1):
             count = bot._translate_news_headlines([item], max_items=1)
 
@@ -943,9 +943,9 @@ class AIProviderTests(unittest.TestCase):
 
     def test_transient_translation_provider_error_uses_cooldown_not_permanent_rejection(self):
         item = {"id": "temporary-failure", "title": "Coinbase confirms security incident"}
-        with patch("bot.is_ai_configured", return_value=True), \\
-             patch("bot.complete_ai_text", side_effect=TimeoutError("temporary timeout")) as complete, \\
-             patch("bot._news_is_displayable", return_value=True), \\
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", side_effect=TimeoutError("temporary timeout")) as complete, \
+             patch("bot._news_is_displayable", return_value=True), \
              patch("bot._news_display_rank", return_value=1):
             count = bot._translate_news_headlines([item], max_items=1)
 
@@ -961,9 +961,9 @@ class AIProviderTests(unittest.TestCase):
             item["title_fa_retry_after_ts"],
             time.time(),
         )
-        with patch("bot.is_ai_configured", return_value=True), \\
-             patch("bot.complete_ai_text") as retry, \\
-             patch("bot._news_is_displayable", return_value=True), \\
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text") as retry, \
+             patch("bot._news_is_displayable", return_value=True), \
              patch("bot._news_display_rank", return_value=1):
             second_count = bot._translate_news_headlines([item], max_items=1)
 
@@ -977,10 +977,10 @@ class AIProviderTests(unittest.TestCase):
             "title_fa_rejected": True,
             "title_fa_rejected_version": bot.NEWS_HEADLINE_VALIDATION_VERSION,
         } for index in range(3)]
-        with patch("bot.is_ai_configured", return_value=True), \\
-             patch("bot.complete_ai_text") as complete, \\
-             patch("bot._news_is_displayable", return_value=True), \\
-             patch("bot._news_display_rank", return_value=1), \\
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text") as complete, \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1), \
              self.assertLogs("sol_futures_bot", level="INFO") as captured:
             count = bot._translate_news_headlines(items)
 
@@ -1070,7 +1070,7 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(second_count, 0)
         self.assertNotIn("title_fa", items[0])
         self.assertTrue(items[0]["title_fa_rejected"])
-        self.assertEqual(items[0]["title_fa_rejected_version"], 11)
+        self.assertEqual(items[0]["title_fa_rejected_version"], bot.NEWS_HEADLINE_VALIDATION_VERSION)
         self.assertEqual(complete.call_count, 2)
 
     def test_market_report_hides_mixed_language_cached_headline(self):
