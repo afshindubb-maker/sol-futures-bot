@@ -38,6 +38,28 @@ jobs:
       - name: Run complete regression suite
         run: python -m unittest discover -s tests -v
 
+      - name: Validate BTC primary-asset runtime configuration
+        env:
+          TRADING_ASSET: BTC
+        run: |
+          python - <<'PY'
+          import os
+          import bot
+
+          assert bot.TRADING_ASSET == "BTC", bot.TRADING_ASSET
+          assert bot.TOOBIT_SYMBOL == "BTC-SWAP-USDT", bot.TOOBIT_SYMBOL
+          assert bot.OPENMARKET_SYMBOL == "BTCUSDT", bot.OPENMARKET_SYMBOL
+          assert bot.DATA_DIR.endswith(os.path.join("data", "btc")), bot.DATA_DIR
+          assert bot.MAIN_MENU.keyboard[0][0].text == "📊 تحلیل بازار BTC"
+          assert any(item[0] == "google_btc" for item in bot.NEWS_FEEDS)
+          bot.validate_handlers()
+          print("BTC primary-asset runtime configuration: PASSED")
+          print("- Toobit BTC perpetual symbol: OK")
+          print("- OpenMarket BTC futures symbol: OK")
+          print("- BTC-specific persistent data path: OK")
+          print("- BTC Telegram menu and news feed: OK")
+          PY
+
       - name: Test Stage 8 compatibility and Stage 9 features
         run: |
           python - <<'PY'
