@@ -131,9 +131,9 @@ def group_directional_confirmation_episodes(rows, max_gap_seconds=5 * 60):
     try:
         max_gap_seconds = float(max_gap_seconds)
     except (TypeError, ValueError):
-        max_gap_seconds = WAVE_GAP_SECONDS
+        max_gap_seconds = 5 * 60
     if not math.isfinite(max_gap_seconds) or max_gap_seconds < 0:
-        max_gap_seconds = WAVE_GAP_SECONDS
+        max_gap_seconds = 5 * 60
 
     ordered = []
     for index, row in enumerate(rows):
@@ -165,6 +165,7 @@ def group_directional_confirmation_episodes(rows, max_gap_seconds=5 * 60):
         active_by_direction[direction] = (stamp, episode)
 
     return episodes
+
 
 def _wave_anchors(rows):
     """Return one first-sample representative for every directional wave."""
