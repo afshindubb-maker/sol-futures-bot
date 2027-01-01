@@ -418,6 +418,18 @@ class AIProviderTests(unittest.TestCase):
                 [{"role": "user", "content": "سلام"}],
             )
 
+    @patch("ai_provider.time.monotonic", side_effect=[0.0, 5.1])
+    def test_stream_total_timeout_stops_repeated_heartbeat_waits(self, monotonic):
+        response = Mock()
+        response.iter_lines.return_value = iter([b": keep-alive"])
+        with self.assertRaisesRegex(RuntimeError, "AI_STREAM_TOTAL_TIMEOUT"):
+            ai_provider._extract_streamed_chat_completion_text(
+                response,
+                requested_max_tokens=550,
+                max_elapsed_seconds=5.0,
+            )
+        response.close.assert_called_once()
+
     def test_chat_completion_parser_does_not_expose_hidden_reasoning(self):
         payload = {
             "choices": [{
@@ -544,6 +556,36 @@ class AIProviderTests(unittest.TestCase):
         self.assertIn("خلاصهٔ داده‌های ثبت‌شدهٔ ربات", answer)
         self.assertIn("امتیازهای تکنیکال: لانگ ۲، شورت ۳", answer)
         complete.assert_not_called()
+
+    @patch("bot._build_ai_context")
+    @patch("bot.get_provider_config")
+    @patch("bot.complete_ai_text", side_effect=RuntimeError("AI_STREAM_TOTAL_TIMEOUT"))
+    def test_market_snapshot_uses_factual_fallback_after_freeai_total_timeout(
+        self, complete, get_config, build_context
+    ):
+        get_config.return_value = {
+            "provider": "freeai",
+            "api_key": "test-token",
+            "model": "auto/chat:free",
+        }
+        build_context.return_value = {
+            "latest_analysis": {
+                "price": 60.32,
+                "final_direction": "NO TRADE",
+                "market_bias": "NEUTRAL",
+                "long_score": 2,
+                "short_score": 3,
+            }
+        }
+
+        answer = bot._call_openai_assistant(
+            987654332,
+            "آخرین تحلیل SOL را خلاصه کن و فیلترهای ورود تأییدنشده را نام ببر.",
+        )
+
+        self.assertIn("خلاصهٔ داده‌های ثبت‌شدهٔ ربات", answer)
+        self.assertIn("امتیازهای تکنیکال: لانگ ۲، شورت ۳", answer)
+        complete.assert_called_once()
 
     def test_market_snapshot_intent_is_detected(self):
         self.assertTrue(bot._is_market_snapshot_question(
@@ -1020,6 +1062,17 @@ class AIProviderTests(unittest.TestCase):
         self.assertNotIn("Untranslated English headline", message)
         self.assertNotIn("English summary", message)
 
+
+
+    def test_persian_bitcoin_question_is_bot_related_and_uses_market_snapshot_context(self):
+        question = "وضعیت فعلی بازار بیت کوین چطور است؟"
+        self.assertTrue(bot._is_bot_related_question(question))
+        self.assertTrue(bot._is_market_snapshot_question(question))
+
+    def test_persian_bitcoin_now_price_question_is_snapshot_intent(self):
+        question = "قیمت بیت‌کوین الان چقدر است؟"
+        self.assertTrue(bot._is_bot_related_question(question))
+        self.assertTrue(bot._is_market_snapshot_question(question))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -19,6 +19,7 @@ class OrderSafetyTests(unittest.TestCase):
                 "status": "TRADING",
                 "inverse": False,
                 "contractMultiplier": "1",
+                "minTradePrecision": "0.1",
                 "filters": [
                     {"filterType": "LOT_SIZE", "minQty": "0.1", "maxQty": "100000", "stepSize": "0.1"},
                     {"filterType": "PRICE_FILTER", "tickSize": "0.001"},
@@ -61,6 +62,7 @@ class OrderSafetyTests(unittest.TestCase):
                 "status": "TRADING",
                 "inverse": False,
                 "contractMultiplier": "0.1",
+                "minTradePrecision": "0.1",
                 "filters": [
                     {"filterType": "LOT_SIZE", "minQty": "0.01", "maxQty": "100", "stepSize": "0.01"},
                     {"filterType": "PRICE_FILTER", "tickSize": "0.001"},
@@ -106,6 +108,7 @@ class OrderSafetyTests(unittest.TestCase):
                 "status": "TRADING",
                 "inverse": False,
                 "contractMultiplier": "1",
+                "minTradePrecision": "0.1",
                 "filters": [
                     {"filterType": "LOT_SIZE", "minQty": "0.1", "maxQty": "100000", "stepSize": "0.1"},
                     {"filterType": "PRICE_FILTER", "tickSize": "0.001"},
@@ -459,6 +462,52 @@ class OrderSafetyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ledger.transition("signal-key", "PREPARED")
 
+
+
+    def test_btc_contract_spec_matches_toobit_linear_quantity_units(self):
+        info = {
+            "contracts": [{
+                "symbol": "BTC-SWAP-USDT",
+                "status": "TRADING",
+                "inverse": False,
+                "underlying": "BTC",
+                "contractMultiplier": "0.001",
+                "minTradePrecision": "0.1",
+                "filters": [
+                    {
+                        "filterType": "LOT_SIZE",
+                        "minQty": "0.0001",
+                        "maxQty": "120",
+                        "stepSize": "0.0001",
+                    },
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+                    {"filterType": "MIN_NOTIONAL", "minNotional": "0"},
+                ],
+            }]
+        }
+        spec = parse_contract_spec(info, "BTC-SWAP-USDT")
+        self.assertEqual(spec["contract_multiplier"], Decimal("0.001"))
+        self.assertEqual(spec["min_contracts"], Decimal("0.1"))
+        self.assertEqual(spec["max_contracts"], Decimal("120000"))
+        self.assertEqual(spec["step_contracts"], Decimal("0.1"))
+        self.assertEqual(spec["min_trade_precision"], Decimal("0.1"))
+        self.assertEqual(spec["tick_size"], Decimal("0.01"))
+
+    def test_contract_spec_rejects_missing_min_trade_precision(self):
+        info = {
+            "contracts": [{
+                "symbol": "BTC-SWAP-USDT",
+                "status": "TRADING",
+                "inverse": False,
+                "contractMultiplier": "0.001",
+                "filters": [
+                    {"filterType": "LOT_SIZE", "minQty": "0.0001", "maxQty": "120", "stepSize": "0.0001"},
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+                ],
+            }]
+        }
+        with self.assertRaises(ValueError):
+            parse_contract_spec(info, "BTC-SWAP-USDT")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

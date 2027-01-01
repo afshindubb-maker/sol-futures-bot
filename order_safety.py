@@ -63,13 +63,14 @@ def parse_contract_spec(exchange_info, symbol):
     step_underlying = _decimal(lot.get("stepSize"))
     tick_size = _decimal(price_filter.get("tickSize"))
     min_notional = _decimal(notional_filter.get("minNotional", "0")) or Decimal("0")
-    precision_step = _decimal(contract.get("minTradePrecision", "0"))
-    if precision_step is None or precision_step < 0:
-        raise ValueError("Contract quantity precision is invalid")
+    # Toobit requires a valid contract-quantity precision (for example 0.1).
+    precision_step = _decimal(contract.get("minTradePrecision"))
+    if precision_step is None or precision_step <= 0:
+        raise ValueError("Contract quantity precision is missing or invalid")
     if (
         min_underlying is None or max_underlying is None
         or step_underlying is None or tick_size is None
-        or min_underlying < 0 or max_underlying <= 0
+        or min_underlying <= 0 or max_underlying < min_underlying
         or step_underlying <= 0 or tick_size <= 0
         or min_notional < 0
     ):
@@ -130,6 +131,16 @@ def _common_quantity_step(first, second):
     if first_int <= 0 or second_int <= 0:
         raise ValueError("Quantity precision steps are invalid")
     return Decimal(math.lcm(first_int, second_int)) / scale
+
+
+def contract_quantity_step(contract_spec):
+    """Return the common exchange-valid step for quantities expressed in contracts."""
+    if not isinstance(contract_spec, dict):
+        raise ValueError("Contract specification is unavailable")
+    return _common_quantity_step(
+        contract_spec.get("step_contracts"),
+        contract_spec.get("min_trade_precision"),
+    )
 
 
 def _fmt_decimal(value):

@@ -2,7 +2,11 @@ import unittest
 
 import pandas as pd
 
-from cross_market import format_bitcoin_context, summarize_bitcoin_context
+from cross_market import (
+    format_bitcoin_context,
+    summarize_bitcoin_context,
+    summarize_primary_bitcoin_context,
+)
 
 
 def candles(start, step, count=150, reverse=False):
@@ -68,6 +72,41 @@ class BitcoinContextTests(unittest.TestCase):
         self.assertEqual(result["bias"], "UNAVAILABLE")
         self.assertEqual(result["sol_alignment"], "BTC_MIXED")
         self.assertIsNone(result["sol_btc_correlation_6h"])
+
+
+
+    def test_primary_btc_context_has_no_self_correlation_or_duplicate_sol_vote(self):
+        btc = {
+            "5m": candles(50_000, 20),
+            "15m": candles(50_000, 60),
+            "1h": candles(50_000, 120),
+        }
+        result = summarize_primary_bitcoin_context(
+            btc,
+            primary_price=51_250,
+            oi={
+                "change_oi_base_pct": 1.25,
+                "interval_bias": "MORE_RISING",
+                "rising_intervals": 8,
+                "falling_intervals": 3,
+            },
+            cvd={
+                "net_delta_pct": 2.5,
+                "direction": "BUY_DOMINANT",
+                "positive_intervals": 8,
+                "negative_intervals": 4,
+            },
+        )
+        self.assertEqual(result["status"], "PRIMARY_ASSET")
+        self.assertEqual(result["sol_alignment"], "BTC_PRIMARY_ASSET")
+        self.assertIsNone(result["sol_btc_correlation_6h"])
+        self.assertEqual(result["price"], 51_250)
+        self.assertEqual(result["oi"]["change_pct"], 1.25)
+        self.assertEqual(result["cvd"]["direction"], "BUY_DOMINANT")
+        rendered = format_bitcoin_context(result)
+        self.assertIn("بیت‌کوین دارایی اصلی تحلیل است", rendered)
+        self.assertIn("همبستگی با خود BTC محاسبه نمی‌شود", rendered)
+        self.assertNotIn("همبستگی 6h SOL/BTC", rendered)
 
 
 if __name__ == "__main__":

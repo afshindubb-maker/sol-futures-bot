@@ -1,4 +1,4 @@
-"""Research-only SOL market intelligence.
+"""Research-only market intelligence for the configured futures asset.
 
 This module never emits or changes a trading signal. It computes descriptive
 features from closed candles and public Toobit market-data snapshots.
@@ -607,7 +607,7 @@ def build_market_intelligence(frames, signal_direction="NO TRADE", order_book=No
         "existing_context": {
             key: context.get(key) for key in (
                 "vwap_position", "vwap_distance_pct", "oi_available",
-                "oi_change_sol_pct", "oi_interval_bias", "cvd_available",
+                "oi_change_base_pct", "oi_change_sol_pct", "oi_interval_bias", "cvd_available",
                 "cvd_net_delta_pct", "cvd_direction", "long_confirmation",
                 "short_confirmation", "news_fresh", "news_bias",
                 "news_verified_bias", "news_highest_severity",
@@ -640,7 +640,7 @@ def _directional_group(score, threshold=0.01):
 
 
 def evaluate_signal_confluence(intelligence, direction, min_support_groups=2):
-    """Gate a base SOL entry with independent ICT/SMC, volume, flow and context groups.
+    """Gate a primary-asset entry with independent ICT/SMC, volume, flow and context groups.
 
     The output is a confluence index, never a calibrated win probability.
     Existing score/volume/VWAP/ADX/DMI/OI/CVD gates remain upstream and mandatory.
@@ -895,7 +895,7 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=2):
         btc_available = True
         btc_score = -1.0
         btc_evidence.append("BTC_CONFLICTS_WITH_SOL")
-    else:
+    elif btc_alignment != "BTC_PRIMARY_ASSET":
         btc_bias = btc.get("bias") if isinstance(btc, dict) else None
         if btc_bias in {"BULLISH", "BEARISH"}:
             btc_available = True

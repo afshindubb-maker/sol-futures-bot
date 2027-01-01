@@ -24,7 +24,7 @@ _KNOWN_FIELDS = {
     "final_direction", "technical_direction", "base_direction", "market_bias",
     "long_score", "short_score", "rsi_5m", "volume_confirmed",
     "volume_ratio_5m", "vwap_distance_pct", "vwap_position", "adx_5m",
-    "adx_15m", "oi_change_sol_pct", "oi_change_usd_pct", "oi_interval_bias",
+    "adx_15m", "oi_change_base_pct", "oi_change_sol_pct", "oi_change_usd_pct", "oi_interval_bias",
     "cvd_net_delta_pct", "cvd_direction", "long_confirmation",
     "short_confirmation", "news_bias", "news_verified_bias",
     "verified_news_bias", "news_highest_severity", "news_block_entry",
@@ -166,7 +166,7 @@ def _yes_no(value):
     return "نامشخص"
 
 
-def format_ai_market_snapshot(context):
+def format_ai_market_snapshot(context, asset_display="SOL"):
     """Build a factual, Persian-only market snapshot from the already-sanitized AI context."""
     if not isinstance(context, dict):
         return "📊 خلاصهٔ داده‌های ربات\nدادهٔ آخرین تحلیل در دسترس نیست."
@@ -179,6 +179,46 @@ def format_ai_market_snapshot(context):
     price = _number(analysis.get("price"), 4)
     if price is not None:
         lines.append(f"قیمت ثبت‌شده: {price} USDT")
+
+    daily_guard_status = analysis.get("daily_guard_status")
+    if daily_guard_status == "PROFIT_TARGET_REACHED":
+        lines.append("قفل روزانه: هدف سود ۲۴ ساعته محقق شده و ربات ورود جدید را متوقف کرده است.")
+    elif daily_guard_status == "LOSS_LIMIT_REACHED":
+        lines.append("قفل روزانه: حد زیان ۲۴ ساعته رد شده و ربات ورود جدید را متوقف کرده است.")
+
+    daily_performance = analysis.get("daily_performance")
+    if isinstance(daily_performance, dict):
+        daily_status = daily_performance.get("status")
+        if daily_status == "READY":
+            try:
+                change = float(daily_performance.get("change_24h_usdt"))
+                if not math.isfinite(change):
+                    change = None
+            except (TypeError, ValueError, OverflowError):
+                change = None
+            try:
+                target = float(daily_performance.get("target_usdt"))
+                if not math.isfinite(target):
+                    target = None
+            except (TypeError, ValueError, OverflowError):
+                target = None
+            if change is not None:
+                lines.append(
+                    "تغییر موجودی کیف پول در ۲۴ ساعت: "
+                    + _fa_digits(f"{change:+.2f}") + " USDT"
+                )
+            if target is not None:
+                lines.append(
+                    "هدف سنجش ۲۴ ساعته: " + _fa_digits(f"{target:.2f}") + " USDT"
+                )
+        elif daily_status == "BASELINE_STALE":
+            lines.append("سود/زیان ۲۴ ساعته: خط مبنای موجودی قدیمی است و عدد معتبر نداریم.")
+        elif daily_status == "COLLECTING_24H_BASELINE":
+            lines.append("سود/زیان ۲۴ ساعته: هنوز ۲۴ ساعت دادهٔ پیوسته جمع نشده است.")
+        elif daily_status == "NOT_CONFIGURED":
+            lines.append("مرکب‌سازی خودکار: دسترسی فقط‌خواندنی موجودی Toobit تنظیم نشده است.")
+        elif daily_status == "ERROR":
+            lines.append("سود/زیان ۲۴ ساعته: دریافت موجودی ناموفق بوده و محاسبه معتبر نیست.")
 
     for key, label in (
         ("final_direction", "جهت نهایی ربات"),
@@ -236,13 +276,14 @@ def format_ai_market_snapshot(context):
             + ("؛ حجم هنوز تأیید نشده است." if analysis.get("volume_confirmed") is False else "")
         )
 
-    oi_change = _number(analysis.get("oi_change_sol_pct"), 3)
+    oi_raw = analysis.get("oi_change_base_pct", analysis.get("oi_change_sol_pct"))
+    oi_change = _number(oi_raw, 3)
     try:
-        oi_change_is_negative = float(analysis.get("oi_change_sol_pct")) < 0
+        oi_change_is_negative = float(oi_raw) < 0
     except (TypeError, ValueError, OverflowError):
         oi_change_is_negative = False
     if oi_change is not None:
-        lines.append(f"تغییر خالص OI سول در کل بازه: {oi_change}٪")
+        lines.append(f"تغییر خالص OI {asset_display} در کل بازه: {oi_change}٪")
     oi_bias = analysis.get("oi_interval_bias")
     oi_rising = _score(analysis.get("oi_rising_intervals"))
     oi_falling = _score(analysis.get("oi_falling_intervals"))

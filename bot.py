@@ -46,6 +46,8 @@ from risk_management import format_leverage_plan, parse_risk_limits, recommend_l
 from toobit_account import (
     ToobitAccountError,
     fetch_account_snapshot,
+    fetch_futures_balance,
+    parse_usdt_futures_equity,
     fetch_exchange_info,
     fetch_trigger_execution_details,
     format_account_snapshot,
@@ -58,8 +60,11 @@ from order_safety import (
     format_paper_order_plan,
     format_stop_loss_coverage,
     parse_contract_spec,
+    contract_quantity_step,
 )
-from storage_paths import resolve_data_dir
+from storage_paths import resolve_data_dir, resolve_asset_data_dir
+from asset_config import get_asset_config
+from capital_tracker import record_equity_snapshot, format_daily_performance
 from ai_provider import (
     complete_text as complete_ai_text,
     get_provider_config,
@@ -80,6 +85,10 @@ from news_digest import (
 # Configuration and safe logging
 # ---------------------------------------------------------------------------
 load_dotenv()
+TRADING_ASSET_CONFIG = get_asset_config(os.getenv("TRADING_ASSET", "SOL"))
+TRADING_ASSET = TRADING_ASSET_CONFIG["asset_code"]
+ASSET_DISPLAY = TRADING_ASSET_CONFIG["display_name"]
+ASSET_NAME_FA = TRADING_ASSET_CONFIG["display_name_fa"]
 TOKEN = os.getenv("BOT_TOKEN")
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
@@ -124,7 +133,11 @@ for _handler in logging.getLogger().handlers:
     )
 
 logger = logging.getLogger("sol_futures_bot")
-BOT_BUILD = "stage9-market-intelligence"
+BOT_BUILD = (
+    "stage9-market-intelligence"
+    if TRADING_ASSET == "SOL"
+    else "stage9-btc-primary"
+)
 
 # Optional AI assistant. The bot remains operational without this key; the AI
 # panel then explains which runtime variable needs to be configured.
@@ -178,8 +191,11 @@ NEWS_FEEDS = [
     ("decrypt", "Decrypt", "https://decrypt.co/feed"),
     ("google_security", "Google News · Crypto Security",
      "https://news.google.com/rss/search?q=%28bitcoin+OR+crypto+OR+cryptocurrency+OR+solana%29+%28hack+OR+breach+OR+exploit+OR+leak+OR+password+OR+credentials+OR+private+key+OR+seed+phrase%29&hl=en-US&gl=US&ceid=US:en"),
-    ("google_sol", "Google News · Solana and Crypto Markets",
-     "https://news.google.com/rss/search?q=%28solana+OR+SOL+OR+bitcoin+OR+crypto%29+%28ETF+OR+regulation+OR+SEC+OR+exchange+OR+network+OR+institutional+OR+market%29&hl=en-US&gl=US&ceid=US:en"),
+    (
+        f"google_{TRADING_ASSET.lower()}",
+        f"Google News · {ASSET_NAME_FA} and Crypto Markets",
+        f"https://news.google.com/rss/search?q=%28{TRADING_ASSET_CONFIG['news_search_terms']}%29+%28ETF+OR+regulation+OR+SEC+OR+exchange+OR+network+OR+institutional+OR+market%29&hl=en-US&gl=US&ceid=US:en",
+    ),
 ]
 NEWS_TRUSTED_PUBLISHERS = {
     "coindesk.com", "cointelegraph.com", "theblock.co", "decrypt.co",
@@ -247,11 +263,11 @@ LATEST_ANALYSIS_LOCK = threading.Lock()
 
 
 TOOBIT_BASE = "https://api.toobit.com"
-TOOBIT_SYMBOL = "SOL-SWAP-USDT"
+TOOBIT_SYMBOL = TRADING_ASSET_CONFIG["toobit_symbol"]
 TOOBIT_BTC_SYMBOL = "BTC-SWAP-USDT"
 OPENMARKET_BASE = "https://api.openmarket.xyz"
 OPENMARKET_EXCHANGE = "BINANCE_FUTURES"
-OPENMARKET_SYMBOL = "SOLUSDT"
+OPENMARKET_SYMBOL = TRADING_ASSET_CONFIG["openmarket_symbol"]
 OPENMARKET_BTC_SYMBOL = "BTCUSDT"
 OPENMARKET_INTERVAL = "FIVE_MINUTES"
 OPENMARKET_INTERVAL_SECONDS = 300
@@ -259,6 +275,11 @@ OPENMARKET_INTERVAL_SECONDS = 300
 # Exchange risk tiers are public data; cache briefly to avoid adding latency.
 TOOBIT_RISK_LIMITS_CACHE = {"symbol": None, "timestamp": 0.0, "data": None}
 TOOBIT_RISK_LIMITS_LOCK = threading.Lock()
+TOOBIT_CONTRACT_SPEC_CACHE = {"symbol": None, "timestamp": 0.0, "data": None}
+TOOBIT_CONTRACT_SPEC_LOCK = threading.Lock()
+TOOBIT_EQUITY_CACHE = {"timestamp": 0.0, "data": None}
+TOOBIT_EQUITY_LOCK = threading.Lock()
+TOOBIT_EQUITY_FETCH_LOCK = threading.Lock()
 
 # ADX thresholds are separate so they can be tuned independently later.
 # Entry requires sufficient trend strength on BOTH the 5m and 15m charts.
@@ -268,8 +289,16 @@ MIN_ADX_15M_FOR_ENTRY = 18.0
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Keep source code in BASE_DIR; route every persistent data file to DATA_DIR.
 # Without BOT_DATA_DIR, behavior remains backward-compatible for local runs.
-DATA_DIR = resolve_data_dir(BASE_DIR, os.getenv("BOT_DATA_DIR"))
-logger.info("persistent_data_directory=%s", DATA_DIR)
+DATA_DIR = resolve_asset_data_dir(
+    BASE_DIR,
+    os.getenv("BOT_DATA_DIR"),
+    TRADING_ASSET_CONFIG,
+)
+logger.info(
+    "persistent_data_directory=%s trading_asset=%s",
+    DATA_DIR, TRADING_ASSET,
+)
+EQUITY_HISTORY_FILE = os.path.join(DATA_DIR, "equity_history.json")
 HISTORY_FILE = os.path.join(DATA_DIR, "signals.csv")
 DIAGNOSTICS_FILE = os.path.join(DATA_DIR, "analysis_diagnostics.csv")
 SHADOW_FILE = os.path.join(DATA_DIR, "shadow_testing.csv")
@@ -308,13 +337,15 @@ DIAGNOSTICS_FIELDS = [
     "trend_strength_5m_ok", "trend_strength_15m_ok",
     "long_dmi_5m_ok", "long_dmi_15m_ok",
     "short_dmi_5m_ok", "short_dmi_15m_ok",
-    "oi_available", "oi_change_sol_pct", "oi_change_usd_pct",
+    "oi_available", "oi_change_base_pct", "oi_change_sol_pct", "oi_change_usd_pct",
     "oi_interval_bias", "oi_rising_intervals", "oi_falling_intervals",
     "long_oi_ok", "short_oi_ok", "oi_error", "oi_cache_hit",
     "cvd_available", "cvd_net_delta_pct", "cvd_direction",
     "cvd_positive_intervals", "cvd_negative_intervals",
     "long_cvd_ok", "short_cvd_ok", "cvd_error", "cvd_cache_hit",
     "btc_context_json", "leverage_plan_json",
+    "equity_snapshot_status", "equity_source", "contract_spec_status",
+    "daily_performance_status", "daily_guard_status",
     "confirmation_available", "long_confirmation", "short_confirmation",
     "sl", "tp1", "tp2", "tp3",
 ]
@@ -332,7 +363,7 @@ SHADOW_FIELDS = [
     "long_score", "short_score", "volume_ok", "volume_ratio",
     "vwap_position", "adx_5m", "adx_15m",
     "long_dmi_ok", "short_dmi_ok",
-    "oi_available", "oi_change_sol_pct", "oi_interval_bias",
+    "oi_available", "oi_change_base_pct", "oi_change_sol_pct", "oi_interval_bias",
     "long_oi_ok", "short_oi_ok",
     "cvd_available", "cvd_net_delta_pct", "cvd_direction",
     "long_cvd_ok", "short_cvd_ok",
@@ -439,7 +470,7 @@ VALID_ALERT_STATUSES = {
 
 MAIN_MENU = ReplyKeyboardMarkup(
     [
-        ["📊 تحلیل بازار SOL"],
+        [f"📊 تحلیل بازار {ASSET_DISPLAY}"],
         ["💰 قیمت لحظه‌ای", "📜 پنج تحلیل آخر"],
         ["ℹ️ راهنما", "🤖 دستیار هوشمند AI"],
         ["🔐 وضعیت حساب", "🧪 پیش‌نمایش سفارش"],
@@ -741,7 +772,7 @@ def format_immediate_market_watch_message(data, status):
     }
     if status == "MIXED_OR_UNCONFIRMED":
         return (
-            "🟠 تغییر وضعیت پایش SOL\n"
+            f"🟠 تغییر وضعیت پایش {ASSET_DISPLAY}\n"
             "بازار وارد وضعیت ترکیبی شده و جهت غالب هم‌سو دیگر تأیید نیست.\n"
             "فعلاً جهت قابل اتکایی برای ورود وجود ندارد."
         )
@@ -759,7 +790,7 @@ def format_immediate_market_watch_message(data, status):
 
     context_detail = str(data.get("market_context_detail") or "").strip()
     lines = [
-        "👀 هشدار فوری پایش SOL",
+        f"👀 هشدار فوری پایش {ASSET_DISPLAY}",
         heading,
         explanation,
         (
@@ -840,7 +871,7 @@ def format_no_trade_market_status_message(data):
     context_detail = str(data.get("market_context_detail") or "").strip()
 
     lines = [
-        "📡 گزارش دوره‌ای وضعیت بازار SOL",
+        f"📡 گزارش دوره‌ای وضعیت بازار {ASSET_DISPLAY}",
         "وضعیت ورود: فعلاً سیگنال ورود صادر نشده است.",
         f"قیمت مرجع: {price}",
         (
@@ -1053,6 +1084,7 @@ def save_diagnostics(data):
         "short_dmi_5m_ok": data.get("short_dmi_5m_ok"),
         "short_dmi_15m_ok": data.get("short_dmi_15m_ok"),
         "oi_available": data.get("oi_available"),
+        "oi_change_base_pct": data.get("oi_change_base_pct"),
         "oi_change_sol_pct": data.get("oi_change_sol_pct"),
         "oi_change_usd_pct": data.get("oi_change_usd_pct"),
         "oi_interval_bias": data.get("oi_interval_bias"),
@@ -1073,6 +1105,11 @@ def save_diagnostics(data):
         "cvd_cache_hit": data.get("cvd_cache_hit"),
         "btc_context_json": json.dumps(data.get("btc_context", {}), ensure_ascii=False, allow_nan=False),
         "leverage_plan_json": json.dumps(data.get("leverage_plan", {}), ensure_ascii=False, allow_nan=False),
+        "equity_snapshot_status": data.get("equity_snapshot_status"),
+        "equity_source": data.get("equity_source"),
+        "contract_spec_status": data.get("contract_spec_status"),
+        "daily_performance_status": (data.get("daily_performance") or {}).get("status"),
+        "daily_guard_status": data.get("daily_guard_status"),
         "confirmation_available": data.get("confirmation_available"),
         "long_confirmation": data.get("long_confirmation"),
         "short_confirmation": data.get("short_confirmation"),
@@ -1193,6 +1230,108 @@ def get_market_price(symbol=TOOBIT_SYMBOL, timeout=15, max_attempts=3):
     if not math.isfinite(price) or price <= 0:
         raise ValueError("قیمت دریافتی نامعتبر است")
     return price
+
+
+def get_toobit_contract_spec(symbol=TOOBIT_SYMBOL, force_refresh=False):
+    """Fetch and cache live contract quantity/price precision metadata."""
+    now = time.time()
+    with TOOBIT_CONTRACT_SPEC_LOCK:
+        cached = TOOBIT_CONTRACT_SPEC_CACHE
+        if (
+            not force_refresh
+            and cached.get("symbol") == symbol
+            and cached.get("data") is not None
+            and now - cached.get("timestamp", 0.0) < 3600
+        ):
+            return dict(cached["data"])
+    exchange_info = fetch_exchange_info()
+    spec = parse_contract_spec(exchange_info, symbol)
+    quantity_step = contract_quantity_step(spec)
+    logger.info(
+        "toobit_contract_spec_loaded symbol=%s multiplier=%s "
+        "min_contracts=%s max_contracts=%s quantity_step=%s tick_size=%s",
+        symbol,
+        str(spec.get("contract_multiplier")),
+        str(spec.get("min_contracts")),
+        str(spec.get("max_contracts")),
+        str(quantity_step),
+        str(spec.get("tick_size")),
+    )
+    with TOOBIT_CONTRACT_SPEC_LOCK:
+        TOOBIT_CONTRACT_SPEC_CACHE.update({
+            "symbol": symbol,
+            "timestamp": now,
+            "data": dict(spec),
+        })
+    return dict(spec)
+
+
+def get_toobit_equity_snapshot(force_refresh=False):
+    """Read the realized USDT wallet balance; never submits or changes orders."""
+    if not (
+        os.getenv("TOOBIT_API_KEY", "").strip()
+        and os.getenv("TOOBIT_API_SECRET", "").strip()
+    ):
+        return {
+            "status": "NOT_CONFIGURED",
+            "source": "NO_READ_ONLY_ACCOUNT_API",
+            "daily_performance": {"status": "NOT_CONFIGURED"},
+        }
+    with TOOBIT_EQUITY_FETCH_LOCK:
+        now = time.time()
+        with TOOBIT_EQUITY_LOCK:
+            cached = TOOBIT_EQUITY_CACHE
+            if (
+                not force_refresh
+                and cached.get("data") is not None
+                and now - cached.get("timestamp", 0.0) < 60
+            ):
+                return dict(cached["data"])
+        try:
+            snapshot = parse_usdt_futures_equity(fetch_futures_balance())
+            try:
+                target_usdt = float(os.getenv("TRADING_DAILY_PROFIT_TARGET_USDT", "30"))
+            except (TypeError, ValueError):
+                target_usdt = 30.0
+            try:
+                raw_loss_limit = os.getenv("TRADING_DAILY_LOSS_LIMIT_USDT", "").strip()
+                loss_limit_usdt = float(raw_loss_limit) if raw_loss_limit else None
+            except (TypeError, ValueError):
+                loss_limit_usdt = None
+            try:
+                loss_limit_pct = float(os.getenv("TRADING_DAILY_LOSS_LIMIT_PCT", "2"))
+            except (TypeError, ValueError):
+                loss_limit_pct = 2.0
+            snapshot["daily_performance"] = record_equity_snapshot(
+                EQUITY_HISTORY_FILE,
+                snapshot["equity_usdt"],
+                target_usdt=target_usdt,
+                loss_limit_usdt=loss_limit_usdt,
+                loss_limit_pct=loss_limit_pct,
+            )
+        except Exception as error:
+            logger.warning(
+                "toobit_equity_unavailable error_type=%s",
+                type(error).__name__,
+            )
+            return {
+                "status": "ERROR",
+                "source": "TOOBIT_READ_ONLY_FUTURES_BALANCE",
+                "error_type": type(error).__name__,
+                "daily_performance": {"status": "ERROR"},
+            }
+        with TOOBIT_EQUITY_LOCK:
+            TOOBIT_EQUITY_CACHE.update({
+                "timestamp": now,
+                "data": dict(snapshot),
+            })
+        logger.info(
+            "toobit_equity_refreshed source=%s equity_usdt=%.4f available_margin_usdt=%s",
+            snapshot.get("source"),
+            snapshot["equity_usdt"],
+            snapshot.get("available_margin_usdt"),
+        )
+        return dict(snapshot)
 
 
 def get_toobit_risk_limits(symbol=TOOBIT_SYMBOL):
@@ -1358,7 +1497,8 @@ def get_toobit_daily_vwap(current_price=None):
         "current_price": current_price,
         "distance_pct": distance_pct,
         "position": position,
-        "base_volume_sol": total_base_volume,
+        "base_volume_base": total_base_volume,
+        "base_volume_sol": total_base_volume,  # legacy compatibility alias
         "quote_volume_usdt": total_quote_volume,
         "candles_received": len(records),
         "start_timestamp": session_start_ms // 1000,
@@ -1368,7 +1508,7 @@ def get_toobit_daily_vwap(current_price=None):
 
 async def toobit_vwap_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "در حال محاسبه VWAP روزانه SOL از Toobit ..."
+        f"در حال محاسبه VWAP روزانه {ASSET_DISPLAY} از Toobit ..."
     )
     try:
         data = await asyncio.to_thread(get_toobit_daily_vwap)
@@ -1399,7 +1539,7 @@ async def toobit_vwap_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"فاصله از VWAP: {data['distance_pct']:+.3f}%\n"
             f"موقعیت قیمت: {position_labels[data['position']]}\n"
             "━━━━━━━━━━━━━━\n"
-            f"حجم تجمعی SOL: {data['base_volume_sol']:,.2f}\n"
+            f"حجم تجمعی {ASSET_DISPLAY}: {data['base_volume_base']:,.8f}\n"
             f"حجم تجمعی USDT: ${data['quote_volume_usdt']:,.2f}\n"
             f"تعداد کندل‌ها: {data['candles_received']}\n"
             "━━━━━━━━━━━━━━\n"
@@ -1435,7 +1575,7 @@ def check_openmarket_connection():
         OPENMARKET_BASE + "/v1/markets",
         params={
             "exchange": OPENMARKET_EXCHANGE,
-            "coin": "SOL",
+            "coin": TRADING_ASSET_CONFIG["openmarket_coin"],
             "category": "PERPETUAL",
             "pageSize": 10,
         },
@@ -1451,7 +1591,7 @@ def check_openmarket_connection():
     if not isinstance(symbols, list):
         raise ValueError("فهرست بازارهای OpenMarket نامعتبر است")
 
-    sol_markets = [
+    asset_markets = [
         {
             "exchange": item.get("exchange"),
             "rawSymbol": item.get("rawSymbol"),
@@ -1460,9 +1600,12 @@ def check_openmarket_connection():
         }
         for item in symbols
         if isinstance(item, dict)
+        and item.get("rawSymbol") == OPENMARKET_SYMBOL
     ]
-    if not sol_markets:
-        raise ValueError("SOL Perpetual در Binance Futures پیدا نشد")
+    if not asset_markets:
+        raise ValueError(
+            f"{TRADING_ASSET} Perpetual در Binance Futures پیدا نشد"
+        )
 
     usage_response = requests.get(
         OPENMARKET_BASE + "/v1/usage",
@@ -1476,7 +1619,8 @@ def check_openmarket_connection():
 
     return {
         "authenticated": True,
-        "sol_markets": sol_markets,
+        "asset_markets": asset_markets,
+        "sol_markets": asset_markets,  # backward-compatible response key
         "limit": usage.get("limit"),
         "remaining": usage.get("remaining"),
         "used": usage.get("used"),
@@ -1487,7 +1631,7 @@ async def openmarket_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("در حال بررسی اتصال OpenMarket ...")
     try:
         data = await asyncio.to_thread(check_openmarket_connection)
-        markets = data["sol_markets"]
+        markets = data["asset_markets"]
         market_text = "\n".join(
             f"• {item.get('rawSymbol')} | {item.get('category')}"
             for item in markets[:5]
@@ -1496,7 +1640,7 @@ async def openmarket_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "✅ اتصال OpenMarket موفق بود\n"
             "━━━━━━━━━━━━━━\n"
             "وضعیت احراز هویت: موفق\n"
-            f"تعداد بازارهای SOL: {len(markets)}\n"
+            f"تعداد بازارهای {ASSET_DISPLAY}: {len(markets)}\n"
             f"بازارهای پیدا شده:\n{market_text}\n"
             "━━━━━━━━━━━━━━\n"
             f"سهمیه کل: {data['limit']}\n"
@@ -1619,7 +1763,7 @@ def _fetch_openmarket_open_interest(raw_symbol=OPENMARKET_SYMBOL, include_usd=Fa
                 }
         return records
 
-    # Raw OI is the only OI input used by the SOL entry gate. Fetch the
+    # Raw OI is the primary-asset input used by the entry gate. Fetch the
     # USD-normalized series only for the explicit diagnostic command.
     raw_records = fetch_oi(base_params)
     usd_records = {}
@@ -1703,6 +1847,11 @@ def _fetch_openmarket_open_interest(raw_symbol=OPENMARKET_SYMBOL, include_usd=Fa
         "symbol": raw_symbol,
         "exchange": OPENMARKET_EXCHANGE,
         "interval": OPENMARKET_INTERVAL,
+        "start_oi_base": raw_start,
+        "end_oi_base": raw_end,
+        "change_oi_base": raw_change,
+        "change_oi_base_pct": raw_change_pct,
+        # Legacy aliases remain so existing SOL history readers do not break.
         "start_oi_sol": raw_start,
         "end_oi_sol": raw_end,
         "change_oi_sol": raw_change,
@@ -1881,11 +2030,11 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
             f"تغییر: ${data['change_oi_usd']:+,.2f}\n"
             f"درصد تغییر: {data['change_oi_usd_pct']:+.3f}%\n"
             "━━━━━━━━━━━━━━\n"
-            "📊 Open Interest خام\n"
-            f"ابتدا: {data['start_oi_sol']:,.4f} SOL\n"
-            f"پایان: {data['end_oi_sol']:,.4f} SOL\n"
-            f"تغییر: {data['change_oi_sol']:+,.4f} SOL\n"
-            f"درصد تغییر: {data['change_oi_sol_pct']:+.3f}%\n"
+            f"📊 Open Interest خام {ASSET_DISPLAY}\n"
+            f"ابتدا: {data['start_oi_base']:,.8f} {ASSET_DISPLAY}\n"
+            f"پایان: {data['end_oi_base']:,.8f} {ASSET_DISPLAY}\n"
+            f"تغییر: {data['change_oi_base']:+,.8f} {ASSET_DISPLAY}\n"
+            f"درصد تغییر: {data['change_oi_base_pct']:+.3f}%\n"
             "━━━━━━━━━━━━━━\n"
             f"جهت تغییر: {direction_labels[data['change_direction']]}\n"
             f"وضعیت بازه‌ها: {bias_labels[data['interval_bias']]}\n"
@@ -2002,7 +2151,7 @@ def _fetch_openmarket_cvd(raw_symbol=OPENMARKET_SYMBOL):
     buy_times = set(volumes["BUY"])
     sell_times = set(volumes["SELL"])
 
-    # For highly liquid SOL, require both sides to have all twelve buckets.
+    # Require both aggressor sides to have all twelve 5-minute buckets.
     if buy_times != expected_set or sell_times != expected_set:
         raise ValueError(
             "داده خرید و فروش کامل نیست؛ "
@@ -2078,7 +2227,7 @@ async def openmarket_cvd_test(update: Update, context: ContextTypes.DEFAULT_TYPE
             time.gmtime(data["end_timestamp"]),
         )
         message = (
-            "✅ تحلیل جریان سفارش SOL\n"
+            f"✅ تحلیل جریان سفارش {ASSET_DISPLAY}\n"
             "━━━━━━━━━━━━━━\n"
             f"صرافی: {data['exchange']}\n"
             f"نماد: {data['symbol']}\n"
@@ -2494,7 +2643,7 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
     else:
         sl_1_5atr = None
         tp1_1_5atr = None
-    oi_pct = data.get("oi_change_sol_pct", "")
+    oi_pct = data.get("oi_change_base_pct", data.get("oi_change_sol_pct", ""))
     cvd_pct = data.get("cvd_net_delta_pct", "")
     btc_context = data.get("btc_context") if isinstance(data.get("btc_context"), dict) else {}
     btc_oi = btc_context.get("oi") if isinstance(btc_context.get("oi"), dict) else {}
@@ -2529,7 +2678,8 @@ def _shadow_make_candidate(data, direction, candle_open_ms, entry_price):
         "long_dmi_ok": data.get("long_dmi_ok", ""),
         "short_dmi_ok": data.get("short_dmi_ok", ""),
         "oi_available": data.get("oi_available", ""),
-        "oi_change_sol_pct": oi_pct,
+        "oi_change_base_pct": oi_pct,
+        "oi_change_sol_pct": data.get("oi_change_sol_pct", "") if TRADING_ASSET == "SOL" else "",
         "oi_interval_bias": data.get("oi_interval_bias", ""),
         "long_oi_ok": data.get("long_oi_ok", ""),
         "short_oi_ok": data.get("short_oi_ok", ""),
@@ -2974,9 +3124,16 @@ def _news_classify_article(article):
 
     ticker_context = bool(re.search(r"(?<![a-z0-9])(?:btc|eth|sol)(?![a-z0-9])", text))
     crypto_context = any(term in text for term in NEWS_CRYPTO_CONTEXT_TERMS) or ticker_context
-    has_sol = bool(re.search(r"(?<![a-z0-9])(?:solana|\$sol|sol)(?![a-z0-9])", text))
-    if has_sol:
-        entity = "SOLANA"
+    if TRADING_ASSET == "SOL":
+        has_primary_asset = bool(
+            re.search(r"(?<![a-z0-9])(?:solana|\$sol|sol)(?![a-z0-9])", text)
+        )
+    else:
+        has_primary_asset = bool(
+            re.search(r"(?<![a-z0-9])(?:bitcoin|\$btc|btc)(?![a-z0-9])", text)
+        )
+    if has_primary_asset:
+        entity = TRADING_ASSET_CONFIG["news_entity"]
     else:
         entity = "CRYPTO_MARKET" if crypto_context else "GENERAL"
         if crypto_context:
@@ -2985,7 +3142,7 @@ def _news_classify_article(article):
                     entity = candidate
                     break
 
-    relevant = crypto_context or has_sol
+    relevant = crypto_context or has_primary_asset
     if not relevant:
         # A generic company breach/dump is not a crypto-market security event.
         category = "GENERAL"
@@ -3000,19 +3157,19 @@ def _news_classify_article(article):
             relevance = "CRYPTO_SECURITY"
         elif any(term in text for term in ("sec ", "cftc", "regulation", "regulator", "lawsuit", "court", "ban", "sanction")):
             category = "REGULATION"
-            relevance = "SOL_DIRECT" if entity == "SOLANA" else "CRYPTO_MARKET"
+            relevance = TRADING_ASSET_CONFIG["direct_relevance"] if entity == TRADING_ASSET_CONFIG["news_entity"] else "CRYPTO_MARKET"
         elif "etf" in text:
             category = "ETF"
-            relevance = "SOL_DIRECT" if entity == "SOLANA" else "CRYPTO_MARKET"
+            relevance = TRADING_ASSET_CONFIG["direct_relevance"] if entity == TRADING_ASSET_CONFIG["news_entity"] else "CRYPTO_MARKET"
         elif any(term in text for term in ("outage", "network down", "block production", "validator", "congestion")):
             category = "NETWORK"
-            relevance = "SOL_DIRECT" if entity == "SOLANA" else "CRYPTO_MARKET"
+            relevance = TRADING_ASSET_CONFIG["direct_relevance"] if entity == TRADING_ASSET_CONFIG["news_entity"] else "CRYPTO_MARKET"
         elif positive_hits:
             category = "ADOPTION"
-            relevance = "SOL_DIRECT" if entity == "SOLANA" else "CRYPTO_MARKET"
+            relevance = TRADING_ASSET_CONFIG["direct_relevance"] if entity == TRADING_ASSET_CONFIG["news_entity"] else "CRYPTO_MARKET"
         else:
             category = "MARKET"
-            relevance = "SOL_DIRECT" if entity == "SOLANA" else "CRYPTO_MARKET"
+            relevance = TRADING_ASSET_CONFIG["direct_relevance"] if entity == TRADING_ASSET_CONFIG["news_entity"] else "CRYPTO_MARKET"
 
         if security_hits and secret_hits and any(
             term in text for term in (
@@ -3354,7 +3511,7 @@ def _is_verified_sol_security_risk(item):
         return False
 
     entity = str(item.get("entity") or "").strip().upper()
-    if entity == "SOLANA":
+    if entity == TRADING_ASSET_CONFIG["news_entity"]:
         return True
 
     # A generic market-wide breach is a hard stop only at CRITICAL severity
@@ -3458,7 +3615,7 @@ def get_news_context():
         block_reason = "دریافت خبر تازه در دسترس نیست؛ تا بازیابی منبع خبری ورود جدید متوقف می‌ماند."
     elif verified_security_risk:
         block_reason = (
-            "رویداد امنیتی شدید و تأییدشده مستقیماً مرتبط با سولانا یا یک رخداد بحرانی فراگیر است."
+            f"رویداد امنیتی شدید و تأییدشده مستقیماً مرتبط با {ASSET_NAME_FA} یا یک رخداد بحرانی فراگیر است."
         )
     else:
         block_reason = ""
@@ -3508,6 +3665,7 @@ def _news_display_rank(item):
     }
     relevance_order = {
         "SOL_DIRECT": 3,
+        "BTC_DIRECT": 3,
         "CRYPTO_SECURITY": 2,
         "CRYPTO_MARKET": 1,
     }
@@ -3804,10 +3962,10 @@ async def news_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 message = await asyncio.to_thread(_generate_ai_news_report, news_context)
             except Exception:
                 logger.exception("news_ai_digest_failed_using_rss_fallback")
-                message = format_news_report(news_context, max_items=5)
+                message = format_news_report(news_context, max_items=5, asset_display=ASSET_DISPLAY)
                 message += "\n\n⚠️ تحلیل هوشمند این نوبت در دسترس نبود؛ بولتن بر اساس داده‌های RSS نمایش داده شد."
         else:
-            message = format_news_report(news_context, max_items=5)
+            message = format_news_report(news_context, max_items=5, asset_display=ASSET_DISPLAY)
         await _reply_in_chunks(update.message, message, reply_markup=MAIN_MENU)
     except Exception:
         logger.exception("news_command_failed")
@@ -3830,25 +3988,77 @@ def _optional_finite_float(value):
     return number if math.isfinite(number) else None
 
 
+def apply_daily_performance_guard(analysis):
+    """Apply a realized-wallet daily stop without rewriting the technical signal."""
+    if not isinstance(analysis, dict):
+        return analysis
+    daily = analysis.get("daily_performance")
+    if not isinstance(daily, dict) or daily.get("status") != "READY":
+        return analysis
+
+    reason = None
+    if daily.get("target_reached"):
+        reason = "PROFIT_TARGET_REACHED"
+    elif daily.get("loss_limit_reached"):
+        reason = "LOSS_LIMIT_REACHED"
+    if reason is None:
+        return analysis
+
+    analysis["technical_direction_before_daily_guard"] = (
+        analysis.get("technical_direction") or analysis.get("direction")
+    )
+    analysis["daily_guard_status"] = reason
+    analysis["direction"] = "NO TRADE"
+
+    try:
+        change = float(daily.get("change_24h_usdt", 0.0))
+        if not math.isfinite(change):
+            change = 0.0
+    except (TypeError, ValueError, OverflowError):
+        change = 0.0
+
+    if reason == "PROFIT_TARGET_REACHED":
+        logger.info(
+            "daily_performance_guard reason=%s change_24h_usdt=%.4f",
+            reason, change,
+        )
+    else:
+        logger.warning(
+            "daily_performance_guard reason=%s change_24h_usdt=%.4f",
+            reason, change,
+        )
+    return analysis
+
+
 def analyze_market():
-    """Analyze SOL and add Bitcoin context without changing existing SOL entry gates."""
+    """Analyze the configured primary futures asset and its market context."""
     with ThreadPoolExecutor(max_workers=16) as executor:
         candle_futures = {
             "5m": executor.submit(get_candles, "5m"),
             "15m": executor.submit(get_candles, "15m"),
             "1h": executor.submit(get_candles, "1h"),
         }
-        btc_candle_futures = {
-            timeframe: executor.submit(get_candles, timeframe, TOOBIT_BTC_SYMBOL, 8, 1)
-            for timeframe in ("5m", "15m", "1h")
-        }
+        btc_candle_futures = (
+            {
+                timeframe: executor.submit(
+                    get_candles, timeframe, TOOBIT_BTC_SYMBOL, 8, 1
+                )
+                for timeframe in ("5m", "15m", "1h")
+            }
+            if TRADING_ASSET == "SOL" else {}
+        )
         price_future = executor.submit(get_market_price)
-        btc_price_future = executor.submit(get_market_price, TOOBIT_BTC_SYMBOL, 8, 1)
+        btc_price_future = (
+            executor.submit(get_market_price, TOOBIT_BTC_SYMBOL, 8, 1)
+            if TRADING_ASSET == "SOL" else None
+        )
         oi_future = executor.submit(get_openmarket_open_interest)
         cvd_future = executor.submit(get_openmarket_cvd)
         order_book_future = executor.submit(get_toobit_order_book)
         recent_trades_future = executor.submit(get_toobit_recent_trades)
         risk_limits_future = executor.submit(get_toobit_risk_limits, TOOBIT_SYMBOL)
+        contract_spec_future = executor.submit(get_toobit_contract_spec, TOOBIT_SYMBOL)
+        equity_future = executor.submit(get_toobit_equity_snapshot)
 
         price = price_future.result()
         vwap_future = executor.submit(get_toobit_daily_vwap, price)
@@ -3858,8 +4068,8 @@ def analyze_market():
         }
         vwap_data = vwap_future.result()
 
-        # BTC is an additional reference market. Its failure is reported but
-        # never silently converted into a SOL signal or used to bypass SOL gates.
+        # BTC is an additional reference market only when SOL is primary.
+        # Its failure never changes the configured asset's original entry gates.
         btc_frames = {}
         for timeframe, future in btc_candle_futures.items():
             try:
@@ -3870,13 +4080,13 @@ def analyze_market():
                     timeframe, type(error).__name__,
                 )
         try:
-            btc_price = btc_price_future.result()
+            btc_price = btc_price_future.result() if btc_price_future is not None else None
         except Exception as error:
             btc_price = None
             logger.warning("toobit_btc_price_unavailable error_type=%s", type(error).__name__)
 
-        # Existing SOL OI/CVD are still mandatory for a SOL entry. BTC OI/CVD
-        # are supplemental context only and never replace SOL confirmations.
+        # OI/CVD always describe the configured primary market and remain
+        # mandatory components of its directional confirmation filters.
         oi_data = None
         cvd_data = None
         oi_error = None
@@ -3900,17 +4110,28 @@ def analyze_market():
                 cvd_error, getattr(response, "status_code", None),
             )
 
-        # BTC technical context and SOL/BTC correlation remain active. BTC
-        # OpenMarket OI/CVD are intentionally omitted from the frequent loop:
-        # they are supplemental only and do not affect SOL entry confirmation.
+        # For SOL, BTC is a secondary context market. In BTC-primary mode,
+        # no second BTC feed is fetched; the primary frames and primary OI/CVD
+        # are summarized separately to avoid self-correlation.
         btc_oi_data = None
         btc_cvd_data = None
 
         risk_limits_data = None
+        contract_spec_data = None
+        equity_snapshot = {"status": "NOT_CONFIGURED"}
         try:
             risk_limits_data = risk_limits_future.result()
         except Exception as error:
             logger.warning("toobit_risk_limits_unavailable error_type=%s", type(error).__name__)
+        try:
+            contract_spec_data = contract_spec_future.result()
+        except Exception as error:
+            logger.warning("toobit_contract_spec_unavailable error_type=%s", type(error).__name__)
+        try:
+            equity_snapshot = equity_future.result()
+        except Exception as error:
+            logger.warning("toobit_equity_unavailable error_type=%s", type(error).__name__)
+            equity_snapshot = {"status": "ERROR", "source": "TOOBIT_READ_ONLY_FUTURES_BALANCE"}
 
         order_book_data = None
         recent_trades_data = None
@@ -3998,11 +4219,11 @@ def analyze_market():
     cvd_available = cvd_data is not None
     confirmation_available = oi_available and cvd_available
 
-    # Raw OI in SOL avoids mistaking a price-driven USD OI change for
-    # genuine position growth. OI alone is not directional; CVD supplies flow.
+    # Raw OI in the primary asset avoids confusing price-driven USD changes
+    # with genuine position growth. OI alone is not directional; CVD supplies flow.
     long_oi_ok = bool(
         oi_available
-        and oi_data["change_oi_sol"] > 0
+        and oi_data["change_oi_base"] > 0
         and oi_data["rising_intervals"] > oi_data["falling_intervals"]
     )
     # For either direction, rising OI suggests new positions are entering.
@@ -4010,7 +4231,7 @@ def analyze_market():
     # as confirmation for a fresh directional entry.
     short_oi_ok = bool(
         oi_available
-        and oi_data["change_oi_sol"] > 0
+        and oi_data["change_oi_base"] > 0
         and oi_data["rising_intervals"] > oi_data["falling_intervals"]
     )
     long_cvd_ok = bool(
@@ -4134,7 +4355,7 @@ def analyze_market():
     }
     if oi_data:
         result.update({
-            "oi_change_sol_pct": float(oi_data["change_oi_sol_pct"]),
+            "oi_change_base_pct": float(oi_data["change_oi_base_pct"]),
             "oi_change_usd_pct": _optional_finite_float(
                 oi_data.get("change_oi_usd_pct")
             ),
@@ -4142,6 +4363,8 @@ def analyze_market():
             "oi_rising_intervals": int(oi_data["rising_intervals"]),
             "oi_falling_intervals": int(oi_data["falling_intervals"]),
         })
+        if TRADING_ASSET == "SOL":
+            result["oi_change_sol_pct"] = result["oi_change_base_pct"]
     if cvd_data:
         result.update({
             "cvd_net_delta_usd": float(cvd_data["net_delta_usd"]),
@@ -4151,16 +4374,25 @@ def analyze_market():
             "cvd_negative_intervals": int(cvd_data["negative_intervals"]),
         })
 
-    # BTC trend and cross-asset behavior are recorded as research context only.
-    # This additional layer does not alter any existing SOL entry condition.
-    btc_context = summarize_bitcoin_context(
-        frames["5m"],
-        btc_frames,
-        sol_direction=technical_direction,
-        btc_price=btc_price,
-        btc_oi=btc_oi_data,
-        btc_cvd=btc_cvd_data,
-    )
+    # BTC cross-market context is research-only for SOL; BTC-primary mode
+    # uses its own trend and flow data without adding a self-referential vote.
+    if TRADING_ASSET == "BTC":
+        from cross_market import summarize_primary_bitcoin_context
+        btc_context = summarize_primary_bitcoin_context(
+            frames,
+            primary_price=price,
+            oi=oi_data,
+            cvd=cvd_data,
+        )
+    else:
+        btc_context = summarize_bitcoin_context(
+            frames["5m"],
+            btc_frames,
+            sol_direction=technical_direction,
+            btc_price=btc_price,
+            btc_oi=btc_oi_data,
+            btc_cvd=btc_cvd_data,
+        )
     result["btc_context"] = btc_context
     result["btc_market_context"] = btc_context
     logger.info(
@@ -4169,8 +4401,8 @@ def analyze_market():
         btc_context.get("bias"),
         btc_context.get("sol_alignment"),
         btc_context.get("sol_btc_correlation_6h"),
-        bool(btc_oi_data),
-        bool(btc_cvd_data),
+        bool(oi_data if TRADING_ASSET == "BTC" else btc_oi_data),
+        bool(cvd_data if TRADING_ASSET == "BTC" else btc_cvd_data),
     )
 
     # News remains a separate contextual/risk layer. It does not alter the
@@ -4209,10 +4441,10 @@ def analyze_market():
         result["tp3"] = price - 4.5 * atr
 
     logger.info(
-        "analysis_complete direction=%s bias=%s market_context=%s "
+        "analysis_complete asset=%s symbol=%s direction=%s bias=%s market_context=%s "
         "long_score=%d short_score=%d volume_ok=%s "
         "vwap_position=%s vwap_distance_pct=%.3f "
-        "oi_available=%s oi_change_sol_pct=%s oi_interval_bias=%s "
+        "oi_available=%s oi_change_base_pct=%s oi_interval_bias=%s "
         "cvd_available=%s cvd_delta_pct=%s cvd_direction=%s "
         "oi_cache_hit=%s cvd_cache_hit=%s "
         "adx_5m=%.2f adx_15m=%.2f trend_strength_ok=%s "
@@ -4222,9 +4454,10 @@ def analyze_market():
         "long_dmi_5m_ok=%s long_dmi_15m_ok=%s "
         "short_dmi_5m_ok=%s short_dmi_15m_ok=%s "
         "long_confirmation=%s short_confirmation=%s",
+        TRADING_ASSET, TOOBIT_SYMBOL,
         direction, bias, market_context_code, long_score, short_score, volume_ok,
         result["vwap_position"], result["vwap_distance_pct"],
-        oi_available, result.get("oi_change_sol_pct"),
+        oi_available, result.get("oi_change_base_pct"),
         result.get("oi_interval_bias"), cvd_available,
         result.get("cvd_net_delta_pct"), result.get("cvd_direction"),
         result["oi_cache_hit"], result["cvd_cache_hit"],
@@ -4256,7 +4489,7 @@ def analyze_market():
             context={
                 key: result.get(key) for key in (
                     "vwap_position", "vwap_distance_pct", "oi_available",
-                    "oi_change_sol_pct", "oi_interval_bias", "cvd_available",
+                    "oi_change_base_pct", "oi_change_sol_pct", "oi_interval_bias", "cvd_available",
                     "cvd_net_delta_pct", "cvd_direction", "long_confirmation",
                     "short_confirmation", "news_fresh", "news_bias",
                     "news_verified_bias", "news_highest_severity",
@@ -4352,14 +4585,63 @@ def analyze_market():
     # Dynamic leverage is a research/planning output only. The live exchange
     # ceiling is read from riskLimits; no account setting or order is changed.
     try:
-        try:
-            configured_equity = float(os.getenv("TRADING_EQUITY_USDT", ""))
-        except (TypeError, ValueError):
+        read_only_equity_configured = bool(
+            os.getenv("TOOBIT_API_KEY", "").strip()
+            and os.getenv("TOOBIT_API_SECRET", "").strip()
+        )
+        if equity_snapshot.get("status") == "OK":
+            configured_equity = equity_snapshot.get("equity_usdt")
+            available_margin = equity_snapshot.get("available_margin_usdt")
+            equity_source = equity_snapshot.get("source", "TOOBIT_READ_ONLY")
+        elif read_only_equity_configured:
+            # Do not silently use stale configured capital after a live balance
+            # request fails; omit sizing until the verified balance is available.
             configured_equity = None
+            available_margin = None
+            equity_source = "TOOBIT_EQUITY_UNAVAILABLE"
+        else:
+            try:
+                configured_equity = float(os.getenv("TRADING_EQUITY_USDT", "80"))
+            except (TypeError, ValueError):
+                configured_equity = 80.0
+            available_margin = configured_equity
+            equity_source = "CONFIGURED_INITIAL_EQUITY"
+
         try:
             configured_risk_pct = float(os.getenv("TRADING_RISK_BUDGET_PCT", "0.5"))
         except (TypeError, ValueError):
             configured_risk_pct = 0.5
+        try:
+            max_margin_usage_pct = float(os.getenv("TRADING_MAX_MARGIN_USAGE_PCT", "30"))
+        except (TypeError, ValueError):
+            max_margin_usage_pct = 30.0
+        try:
+            taker_fee_rate = float(os.getenv("TRADING_TAKER_FEE_RATE", "0.0008"))
+        except (TypeError, ValueError):
+            taker_fee_rate = 0.0008
+        try:
+            execution_buffer_pct = float(os.getenv("TRADING_EXECUTION_BUFFER_PCT", "0.20"))
+        except (TypeError, ValueError):
+            execution_buffer_pct = 0.20
+
+        contract_multiplier = (
+            contract_spec_data.get("contract_multiplier")
+            if isinstance(contract_spec_data, dict) else None
+        )
+        quantity_step = (
+            contract_quantity_step(contract_spec_data)
+            if isinstance(contract_spec_data, dict) else None
+        )
+        result["contract_spec_status"] = (
+            "OK" if contract_spec_data else "UNAVAILABLE"
+        )
+        result["equity_source"] = equity_source
+        result["equity_snapshot_status"] = equity_snapshot.get("status")
+        result["daily_performance"] = equity_snapshot.get(
+            "daily_performance", {"status": equity_snapshot.get("status")}
+        )
+        apply_daily_performance_guard(result)
+
         result["leverage_plan"] = recommend_leverage(
             direction=result.get("direction"),
             price=price,
@@ -4370,8 +4652,24 @@ def analyze_market():
             adx_15m=float(b["adx"]),
             btc_context=btc_context,
             risk_limits=risk_limits_data,
+            target_asset=TRADING_ASSET,
             equity_usdt=configured_equity,
+            available_margin_usdt=available_margin,
+            equity_source=equity_source,
             risk_budget_pct=configured_risk_pct,
+            max_margin_usage_pct=max_margin_usage_pct,
+            contract_multiplier=contract_multiplier,
+            contract_quantity_step=quantity_step,
+            min_contracts=(
+                contract_spec_data.get("min_contracts")
+                if isinstance(contract_spec_data, dict) else None
+            ),
+            max_contracts=(
+                contract_spec_data.get("max_contracts")
+                if isinstance(contract_spec_data, dict) else None
+            ),
+            taker_fee_rate=taker_fee_rate,
+            execution_buffer_pct=execution_buffer_pct,
         )
     except Exception as error:
         logger.warning("dynamic_leverage_plan_failed error_type=%s", type(error).__name__)
@@ -4433,9 +4731,34 @@ def _build_ai_context():
                 "disclaimer": raw_confluence.get("note"),
             }
 
+        raw_daily_performance = analysis.get("daily_performance")
+        daily_performance = None
+        if isinstance(raw_daily_performance, dict):
+            daily_performance = {
+                "status": raw_daily_performance.get("status"),
+                "change_24h_usdt": rounded_metric_from_value(
+                    raw_daily_performance.get("change_24h_usdt"), 2
+                ),
+                "target_usdt": rounded_metric_from_value(
+                    raw_daily_performance.get("target_usdt"), 2
+                ),
+                "remaining_to_target_usdt": rounded_metric_from_value(
+                    raw_daily_performance.get("remaining_to_target_usdt"), 2
+                ),
+                "target_reached": raw_daily_performance.get("target_reached"),
+                "loss_limit_usdt": rounded_metric_from_value(
+                    raw_daily_performance.get("loss_limit_usdt"), 2
+                ),
+                "loss_limit_reached": raw_daily_performance.get("loss_limit_reached"),
+                "measurement_basis": raw_daily_performance.get("measurement_basis"),
+            }
+
         safe_analysis = {
             "price": rounded_metric("price", 4),
             "final_direction": analysis.get("direction"),
+            "daily_guard_status": analysis.get("daily_guard_status"),
+            "daily_performance": daily_performance,
+            "equity_snapshot_status": analysis.get("equity_snapshot_status"),
             "technical_direction": analysis.get("technical_direction"),
             "base_direction": analysis.get("base_direction"),
             "market_bias": analysis.get("bias"),
@@ -4469,6 +4792,7 @@ def _build_ai_context():
             "cvd_positive_intervals": analysis.get("cvd_positive_intervals"),
             "cvd_negative_intervals": analysis.get("cvd_negative_intervals"),
             "min_directional_score": 4,
+            "oi_change_base_pct": rounded_metric("oi_change_base_pct", 3),
             "oi_change_sol_pct": rounded_metric("oi_change_sol_pct", 3),
             "oi_change_usd_pct": rounded_metric("oi_change_usd_pct", 3),
             "oi_interval_bias": analysis.get("oi_interval_bias"),
@@ -4569,7 +4893,7 @@ def _is_bot_related_question(user_text):
     patterns = (
         r"\bsol(?:ana)?\b", r"\$sol", r"\btoobit\b",
         r"\bcrypto\b", r"\bbitcoin\b", r"\bbtc\b",
-        r"\bethereum\b", r"\bopen.?interest\b", r"\boi\b",
+        r"بیت.?کوین", r"\bethereum\b", r"\bopen.?interest\b", r"\boi\b",
         r"\bcvd\b", r"\bshadow\b", r"\bvwap\b",
         r"\border.?book\b", r"\bfutures\b",
         r"ربات", r"سیگنال", r"تحلیل بازار", r"بازار سول",
@@ -4600,8 +4924,8 @@ def _is_market_snapshot_question(user_text):
     """Detect requests for the bot's current/last snapshot and entry-filter status."""
     text = str(user_text or "").lower().replace("ي", "ی").replace("ك", "ک")
     snapshot_request = re.search(
-        r"(?:آخرین|اخیر|فعلی|لحظه.?ای)\s*(?:تحلیل|وضعیت|قیمت|بازار|ربات)|"
-        r"(?:تحلیل|وضعیت|قیمت|بازار).{0,20}(?:فعلی|آخرین|اخیر|لحظه)|"
+        r"(?:آخرین|اخیر|فعلی|لحظه.?ای|الان|اکنون|حالا)\s*(?:تحلیل|وضعیت|قیمت|بازار|ربات)|"
+        r"(?:تحلیل|وضعیت|قیمت|بازار).{0,24}(?:فعلی|آخرین|اخیر|لحظه|الان|اکنون|حالا)|"
         r"وضعیت\s+(?:فعلی|آخرین)|"
         r"(?:خلاصه|جمع.?بندی).{0,35}(?:تحلیل|وضعیت|بازار|سول|sol)|"
         r"last\s+(?:analysis|market)|current\s+(?:market|status)|summari[sz]e",
@@ -4630,7 +4954,7 @@ def _call_openai_assistant(chat_id, user_text):
         # reach the model; otherwise broad "latest status" wording silently
         # bypasses the conversation and returns the same fixed snapshot.
         if bot_related and _is_market_snapshot_question(user_text):
-            answer = format_ai_market_snapshot(context_snapshot)
+            answer = format_ai_market_snapshot(context_snapshot, ASSET_DISPLAY)
             logger.info(
                 "ai_local_market_summary chat_id=%s source=latest_analysis reason=provider_unconfigured",
                 chat_id,
@@ -4646,20 +4970,22 @@ def _call_openai_assistant(chat_id, user_text):
         raise RuntimeError("AI_API_KEY_MISSING")
     wants_web_search = _user_requests_web_search(user_text)
     instructions = (
-        "تو یک دستیار هوشمند عمومی با تخصص ویژه در تحلیل فیوچرز SOL هستی و در ربات تحلیل فیوچرز SOL تعبیه شده‌ای؛ "
-        "تمرکز تخصصی تو توضیح و تحلیل داده‌های همین ربات و بازار SOL است، اما به پرسش‌های عمومی و موضوعات دیگر نیز پاسخ می‌دهی. "
+        f"تو یک دستیار هوشمند عمومی با تخصص ویژه در تحلیل فیوچرز {ASSET_DISPLAY} هستی و در ربات تحلیل فیوچرز {ASSET_DISPLAY} تعبیه شده‌ای؛ "
+        f"تمرکز تخصصی تو توضیح و تحلیل داده‌های همین ربات و بازار {ASSET_DISPLAY} است، اما به پرسش‌های عمومی و موضوعات دیگر نیز پاسخ می‌دهی. "
         "زبان پاسخ را مطابق زبان غالب پیام کاربر انتخاب کن. اگر کاربر فارسی می‌نویسد، تمام نثر پاسخ باید فقط فارسی معیار، روان و طبیعی باشد؛ "
         "ورود تصادفی واژه‌ها یا جمله‌های ترکیبی از زبان‌های دیگر، از جمله ترکی یا مجاری، ممنوع است. "
         "فقط نام‌های خاص، مخفف‌های فنی شناخته‌شده و کدهای ثابت مانند SOL، BTC، RSI، EMA، MACD، VWAP، ADX، DMI، OI، CVD، "
         "ICT، SMC، LIT، NDS و مقادیر سیستمی مانند WAIT_VOLUME و NOT_APPLICABLE را به شکل اصلی نگه دار؛ "
         "واژه‌های عمومی انگلیسی را به زبان پاسخ ترجمه کن. "
         "پاسخ پیش‌فرض کوتاه، روشن و منظم باشد؛ فقط وقتی کاربر جزئیات خواست، مفصل توضیح بده. "
-        "اگر پرسش درباره ربات SOL یا بازار رمزارز است، از زمینهٔ فعلی ربات که در ورودی آمده استفاده کن. "
+        f"اگر پرسش درباره ربات {ASSET_DISPLAY} یا بازار رمزارز است، از زمینهٔ فعلی ربات که در ورودی آمده استفاده کن. "
         "در پرسش‌های مربوط به وضعیت ربات، JSON مربوط به latest_analysis و news_items مرجع اصلی داده‌هاست؛ "
         "تاریخچه گفت‌وگو فقط برای فهم ادامه مکالمه است و در صورت تعارض، داده فعلی JSON بر تاریخچه مقدم است. "
         "در latest_analysis، فیلدهای long_score و short_score امتیاز تکنیکال لانگ و شورت هستند، نه تعداد معاملات یا تعداد سیگنال‌های ثبت‌شده؛ "
         "هرگز آن‌ها را به‌عنوان شمارش معاملات گزارش نکن و نام آن‌ها را به واژه دیگری مثل length تبدیل نکن. "
         "final_direction وضعیت نهایی ربات است؛ technical_direction و base_direction زمینه تکنیکال را نشان می‌دهند و این سه را با هم اشتباه نگیر. "
+        "اگر daily_guard_status برابر PROFIT_TARGET_REACHED یا LOSS_LIMIT_REACHED است، final_direction برابر NO TRADE به‌علت قفل روزانه است؛ این را با نبود نامزد تکنیکال اشتباه نگیر و هرگز پیشنهاد نکن قفل روزانه دور زده شود. "
+        "daily_performance فقط وقتی status برابر READY است تغییر موجودی ۲۴ ساعته را نشان می‌دهد؛ در حالت BASELINE_STALE یا COLLECTING_24H_BASELINE عدد سود یا ضرر نساز. "
         "volume_confirmed فقط وضعیت تأیید حجم است؛ از روی آن به‌تنهایی جهت ورود نساز. "
         "در signal_confluence، مقدار status وضعیت هم‌گرایی است؛ reasons تنها دلایل صریح ثبت‌شده‌اند و disclaimer فقط هشدار عمومی است، نه دلیل NOT_APPLICABLE. "
         "اگر status برابر NOT_APPLICABLE است و technical_direction یا base_direction برابر LONG یا SHORT نیست، هم‌گرایی اصلاً ارزیابی نشده چون نامزد جهت‌دار وجود ندارد؛ در این حالت آن را به کمبود حجم یا CVD نسبت نده و دلیل تازه نساز. "
@@ -4678,10 +5004,18 @@ def _call_openai_assistant(chat_id, user_text):
         "WAIT_VOLUME یعنی شرط حجم هنوز تأیید نشده است و به‌تنهایی سیگنال لانگ یا شورت نیست. "
         "افزایش OI به‌تنهایی جهت LONG یا SHORT را تعیین یا تأیید نمی‌کند و فقط افزایش موقعیت‌های باز را نشان می‌دهد؛ تأیید هر جهت باید مطابق پرچم‌های همان جهت و ترکیب OI و CVD گزارش شود. "
         "اگر short_confirmation برابر false است، شورت از نظر OI/CVD تأیید نشده؛ حتی اگر CVD فروش غالب یا DMI همسو با شورت باشد، آن‌ها را جایگزین این تأیید ترکیبی نکن. "
-        "زمینه BTC امتیاز پایه و فیلترهای مقدماتی SOL را تغییر نمی‌دهد، اما می‌تواند به‌عنوان یک گروه کم‌وزن در دروازهٔ نهایی signal_confluence اثر بگذارد، آن هم فقط وقتی نامزد LONG یا SHORT وجود داشته باشد و دادهٔ BTC جهت‌دار و همسو/متعارض باشد. "
-        "اگر btc_context.bias برابر MIXED و sol_alignment برابر NO_SOL_DIRECTION است، BTC در آن نوبت پشتیبانی یا مخالفت جهت‌دار ارائه نمی‌کند؛ هرگز نگو BTC مطلقاً خارج از دروازهٔ نهایی ورود است. "
-        "NOT_APPLICABLE را به معنی شکست قطعی هم‌گرایی یا سیگنال معکوس تعبیر نکن؛ علت را فقط مطابق جهت پایه، status و reasons واقعی موجود توضیح بده. "
-        "قواعد سیگنال SOL و فیلترهای ورود را بدون داده جدید تغییر نده و هیچ‌گاه پیشنهاد نکن برای گرفتن پاسخ دلخواه، فیلترها نادیده گرفته شوند. "
+        + (
+            "در حالت SOL، زمینه BTC امتیاز پایه و فیلترهای مقدماتی SOL را تغییر نمی‌دهد، اما می‌تواند به‌عنوان یک گروه کم‌وزن در دروازهٔ نهایی signal_confluence اثر بگذارد، آن هم فقط وقتی نامزد LONG یا SHORT وجود داشته باشد و دادهٔ BTC جهت‌دار و همسو/متعارض باشد. "
+            if TRADING_ASSET == "SOL"
+            else "در حالت BTC، روند BTC و OI/CVD آن داده‌های اصلی همان بازارند؛ هیچ رأی همبستگی BTC با خودش ایجاد یا دوباره‌شماری نمی‌شود. "
+        )
+        + (
+            "اگر btc_context.bias برابر MIXED و sol_alignment برابر NO_SOL_DIRECTION است، BTC در آن نوبت پشتیبانی یا مخالفت جهت‌دار ارائه نمی‌کند؛ هرگز نگو BTC مطلقاً خارج از دروازهٔ نهایی ورود است. "
+            if TRADING_ASSET == "SOL"
+            else "در حالت BTC، فیلدهای sol_alignment و همبستگی SOL/BTC نباید برای تصمیم BTC به‌کار بروند. "
+        )
+        + "NOT_APPLICABLE را به معنی شکست قطعی هم‌گرایی یا سیگنال معکوس تعبیر نکن؛ علت را فقط مطابق جهت پایه، status و reasons واقعی موجود توضیح بده. "
+        f"قواعد سیگنال {ASSET_DISPLAY} و فیلترهای ورود را بدون داده جدید تغییر نده و هیچ‌گاه پیشنهاد نکن برای گرفتن پاسخ دلخواه، فیلترها نادیده گرفته شوند. "
         "این ربات سفارش واقعی اجرا نمی‌کند؛ هیچ‌وقت وانمود نکن معامله‌ای انجام شده است. "
         "میان واقعیت تأییدشده، داده ثبت‌شده، برداشت تحلیلی و عدم‌قطعیت فرق بگذار؛ اگر شواهد کافی نیست، صریحاً بگو اطلاعات کافی نیست. "
         "اگر ابزار جست‌وجوی وب در ورودی فعال است و کاربر لینک، منبع یا اطلاعات جدید خواسته، فقط نتایج واقعی به‌دست‌آمده را ارائه بده؛ هیچ URLای را حدس نزن. "
@@ -4768,7 +5102,35 @@ def _call_openai_assistant(chat_id, user_text):
             int((time.monotonic() - request_started) * 1000),
             request_timeout,
         )
-        raise
+        if bot_related and _is_market_snapshot_question(user_text) and isinstance(context_snapshot, dict):
+            answer = format_ai_market_snapshot(context_snapshot, ASSET_DISPLAY)
+            logger.info(
+                "ai_local_market_summary chat_id=%s source=latest_analysis reason=request_timeout",
+                chat_id,
+            )
+        else:
+            raise
+    except RuntimeError as error:
+        if (
+            str(error) in {
+                "AI_STREAM_TOTAL_TIMEOUT",
+                "AI_OUTPUT_TRUNCATED",
+                "AI_STREAM_INCOMPLETE",
+                "AI_EMPTY_RESPONSE",
+                "AI_HTTP_504_upstream_timeout",
+            }
+            and bot_related
+            and _is_market_snapshot_question(user_text)
+            and isinstance(context_snapshot, dict)
+        ):
+            answer = format_ai_market_snapshot(context_snapshot, ASSET_DISPLAY)
+            logger.info(
+                "ai_local_market_summary chat_id=%s source=latest_analysis reason=%s",
+                chat_id,
+                str(error),
+            )
+        else:
+            raise
     except requests.RequestException:
         logger.warning(
             "ai_request_transport_failed chat_id=%s elapsed_ms=%d error_type=%s",
@@ -4793,7 +5155,7 @@ def _call_openai_assistant(chat_id, user_text):
                 # repair context. Raw JSON keys and boolean values were leaking
                 # into Beam's Persian prose and triggering the language guard.
                 localized_snapshot = (
-                    format_ai_market_snapshot(context_snapshot)
+                    format_ai_market_snapshot(context_snapshot, ASSET_DISPLAY)
                     if isinstance(context_snapshot, dict)
                     else "دادهٔ ساختاریافتهٔ بازار در دسترس نیست."
                 )
@@ -4868,7 +5230,7 @@ def _call_openai_assistant(chat_id, user_text):
                     answer = (
                         "مدل نتوانست پاسخ آزادِ قابل اتکایی تولید کند؛ "
                         "بنابراین خلاصهٔ فارسیِ مستند زیر از داده‌های ثبت‌شدهٔ ربات ارائه می‌شود.\n\n"
-                        + format_ai_market_snapshot(context_snapshot)
+                        + format_ai_market_snapshot(context_snapshot, ASSET_DISPLAY)
                     )
                     logger.warning(
                         "ai_persian_repair_fallback_used source=local_market_snapshot output_chars=%d",
@@ -4913,17 +5275,17 @@ def _ai_status_line():
 def _generate_ai_news_report(news_context):
     items = select_news_items(news_context, max_items=5)
     if not items:
-        return format_news_report(news_context)
+        return format_news_report(news_context, asset_display=ASSET_DISPLAY)
 
     config = get_provider_config()
     if not config["api_key"]:
-        return format_news_report(news_context)
+        return format_news_report(news_context, asset_display=ASSET_DISPLAY)
 
     instructions = (
-        "تو تحلیلگر محتاط اخبار بازار رمزارز و سولانا هستی. فقط بر پایه تیترها و گزیده‌های RSS ورودی برداشت احتمالی ارائه کن؛ "
+        f"تو تحلیلگر محتاط اخبار بازار رمزارز و {ASSET_NAME_FA} هستی. فقط بر پایه تیترها و گزیده‌های RSS ورودی برداشت احتمالی ارائه کن؛ "
         "متن کامل مقاله‌ها در دسترس نیست و هیچ ادعای ناشر را واقعیت مستقل یا تأییدشده معرفی نکن. "
         "خروجی فقط شامل دو یا سه بند کوتاه و پیوسته به فارسی روان باشد؛ جدول، فهرست، تیتر انگلیسی، قالب JSON، کد یا لینک ننویس. "
-        "فقط اثر احتمالی غیرمستقیم بر جو بازار و میزان ارتباط یا نبود ارتباط مستقیم با SOL را توضیح بده. "
+        f"اثر احتمالی خبرها و میزان ارتباط مستقیم یا غیرمستقیم آن‌ها با {ASSET_DISPLAY} را توضیح بده. "
         "هیچ عدد، درصد، قیمت، تاریخ، تعداد منبع، نام ناشر، نام شرکت، تیتر خبر، برچسب جهت‌گیری یا وضعیت اعتبار را تکرار نکن؛ "
         "این اطلاعات از داده‌های خود ربات و جداگانه نمایش داده می‌شوند. "
         "از نام‌ها و واژه‌های لاتین استفاده نکن؛ فقط نمادهای دارایی SOL، BTC، ETH، BNB، XRP، USDT و USDC مجازند. "
@@ -5027,7 +5389,7 @@ def _generate_ai_news_report(news_context):
     )
     # Render all objective facts, source labels, verification state, timestamps,
     # and source links deterministically. AI contributes only a cautious narrative.
-    factual_report = format_news_report(news_context, max_items=5)
+    factual_report = format_news_report(news_context, max_items=5, asset_display=ASSET_DISPLAY)
     return (
         factual_report
         + "\n\n🧠 برداشت تحلیلی هوشمند:\n"
@@ -5161,7 +5523,7 @@ async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["ai_mode"] = False
     register_chat(update.effective_chat.id)
     await update.message.reply_text(
-        "🏠 منوی اصلی ربات SOL\nاز پنل‌های زیر انتخاب کن.",
+        f"🏠 منوی اصلی ربات {ASSET_DISPLAY}\nاز پنل‌های زیر انتخاب کن.",
         reply_markup=MAIN_MENU,
     )
 
@@ -5174,8 +5536,8 @@ async def configure_telegram_menu(application: Application):
         BotCommand("preflight", "پیش‌نمایش سفارش؛ بدون ارسال واقعی"),
         BotCommand("news", "اخبار مهم بازار در ۷۲ ساعت اخیر"),
         BotCommand("start", "شروع و نمایش منو"),
-        BotCommand("price", "قیمت لحظه‌ای SOL"),
-        BotCommand("analyze", "تحلیل بازار SOL"),
+        BotCommand("price", f"قیمت لحظه‌ای {ASSET_DISPLAY}"),
+        BotCommand("analyze", f"تحلیل بازار {ASSET_DISPLAY}"),
         BotCommand("history", "پنج تحلیل آخر"),
         BotCommand("shadow_summary", "گزارش Shadow Testing"),
         BotCommand("shadow_lab", "مقایسه آزمایشی فیلترهای Shadow"),
@@ -5195,7 +5557,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["ai_mode"] = False
     register_chat(update.effective_chat.id)
     await update.message.reply_text(
-        "سلام! ربات تحلیل فیوچرز SOL فعال است.\n\n"
+        f"سلام! ربات تحلیل فیوچرز {ASSET_DISPLAY} فعال است.\n\n"
         "از پنل‌های زیر برای استفاده از ربات انتخاب کن.\n"
         "دکمه منوی تلگرام و دکمه 🏠 منوی اصلی همیشه برای بازگشت در دسترس‌اند.",
         reply_markup=MAIN_MENU,
@@ -5327,7 +5689,7 @@ async def paper_preflight_command(update: Update, context: ContextTypes.DEFAULT_
         return
 
     waiting = await update.message.reply_text(
-        "🧪 در حال تحلیل تازه SOL و بررسی موجودی، موقعیت‌ها، سفارش‌ها و مشخصات قرارداد ..."
+        f"🧪 در حال تحلیل تازه {ASSET_DISPLAY} و بررسی موجودی، موقعیت‌ها، سفارش‌ها و مشخصات قرارداد ..."
     )
     try:
         analysis, account_snapshot, exchange_info = await asyncio.gather(
@@ -5388,7 +5750,7 @@ async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         value = await asyncio.to_thread(get_market_price)
         await update.message.reply_text(
-            f"قیمت SOL Futures: {value:.4f} USDT"
+            f"قیمت {ASSET_DISPLAY} Futures: {value:.4f} USDT"
         )
     except Exception:
         logger.exception("price_error")
@@ -5397,7 +5759,9 @@ async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
     register_chat(update.effective_chat.id)
-    await update.message.reply_text("در حال بررسی بازار SOL و بیت‌کوین ...")
+    await update.message.reply_text(
+        f"در حال بررسی بازار {ASSET_DISPLAY} ..."
+    )
     try:
         data = await asyncio.to_thread(analyze_market)
         position_text = {
@@ -5418,7 +5782,7 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
         message = (
-            "📊 تحلیل فیوچرز SOL\n"
+            f"📊 تحلیل فیوچرز {ASSET_DISPLAY}\n"
             "━━━━━━━━━━━━━━\n"
             f"قیمت: {data['price']:.4f} USDT\n"
             "تایم‌فریم: 5m / 15m / 1h\n"
@@ -5441,8 +5805,8 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"فاصله از VWAP: {data['vwap_distance_pct']:+.3f}%\n"
             f"موقعیت قیمت: {position_text}\n"
             "━━━━━━━━━━━━━━\n"
-            "📈 تأیید OpenMarket (بازه یک‌ساعته)\n"
-            + (f"تغییر OI خام: {data['oi_change_sol_pct']:+.3f}% | روند بازه‌ها: {data['oi_interval_bias']}\n" if data["oi_available"] else "OI: داده در دسترس نیست\n")
+            f"📈 تأیید OpenMarket برای {ASSET_DISPLAY} (بازه یک‌ساعته)\n"
+            + (f"تغییر OI خام ({ASSET_DISPLAY}): {data['oi_change_base_pct']:+.3f}% | روند بازه‌ها: {data['oi_interval_bias']}\n" if data["oi_available"] else "OI: داده در دسترس نیست\n")
             + (f"CVD خالص: {data['cvd_net_delta_pct']:+.3f}% | جهت: {data['cvd_direction']}\n" if data["cvd_available"] else "CVD: داده در دسترس نیست\n")
             + f"تأیید OI لانگ: {'بله' if data['long_oi_ok'] else 'خیر'} | شورت: {'بله' if data['short_oi_ok'] else 'خیر'}\n"
             + f"تأیید CVD لانگ: {'بله' if data['long_cvd_ok'] else 'خیر'} | شورت: {'بله' if data['short_cvd_ok'] else 'خیر'}\n"
@@ -5556,14 +5920,14 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if data["short_cvd_ok"] and not data["short_oi_ok"]:
                 if not data["oi_available"]:
                     message += "• جریان سفارش: CVD فشار فروش را نشان می‌دهد، اما داده OI در دسترس نیست.\n"
-                elif data.get("oi_change_sol_pct", 0.0) < 0:
+                elif data.get("oi_change_base_pct", data.get("oi_change_sol_pct", 0.0)) < 0:
                     message += "• جریان سفارش: CVD فشار فروش را نشان می‌دهد، اما OI خام در بازه بررسی کاهش یافته است؛ رشد موقعیت‌های باز تأیید نشده.\n"
                 else:
                     message += "• جریان سفارش: CVD فشار فروش را نشان می‌دهد، اما افزایش OI در بیشتر بازه‌ها تأیید نشده است.\n"
             elif data["long_cvd_ok"] and not data["long_oi_ok"]:
                 if not data["oi_available"]:
                     message += "• جریان سفارش: CVD فشار خرید را نشان می‌دهد، اما داده OI در دسترس نیست.\n"
-                elif data.get("oi_change_sol_pct", 0.0) < 0:
+                elif data.get("oi_change_base_pct", data.get("oi_change_sol_pct", 0.0)) < 0:
                     message += "• جریان سفارش: CVD فشار خرید را نشان می‌دهد، اما OI خام در بازه بررسی کاهش یافته است؛ رشد موقعیت‌های باز تأیید نشده.\n"
                 else:
                     message += "• جریان سفارش: CVD فشار خرید را نشان می‌دهد، اما افزایش OI در بیشتر بازه‌ها تأیید نشده است.\n"
@@ -5603,6 +5967,9 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
         leverage_plan = data.get("leverage_plan") or {}
         if leverage_plan.get("status") == "CALCULATED":
             message += "\n━━━━━━━━━━━━━━\n" + format_leverage_plan(leverage_plan)
+        daily_performance = data.get("daily_performance")
+        if daily_performance:
+            message += "\n━━━━━━━━━━━━━━\n" + format_daily_performance(daily_performance)
 
         await _reply_in_chunks(update.message, message, reply_markup=MAIN_MENU)
     except Exception:
@@ -5631,7 +5998,7 @@ async def history(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("تاریخچه خالی است.")
             return
 
-        message = "📚 پنج تحلیل آخر SOL\n━━━━━━━━━━━━━━\n"
+        message = f"📚 پنج تحلیل آخر {ASSET_DISPLAY}\n━━━━━━━━━━━━━━\n"
         for row in rows[-5:][::-1]:
             direction = row.get("direction", "")
             bias = row.get("bias", "")
@@ -5750,7 +6117,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     message = format_no_trade_market_status_message(data)
                 elif status == "WAIT_NEWS":
                     message = (
-                        "⛔ هشدار فیلتر اخبار SOL\n"
+                        f"⛔ هشدار فیلتر اخبار {ASSET_DISPLAY}\n"
                         f"تمایل تکنیکال: {data.get('technical_direction', data.get('bias', 'نامشخص'))}\n"
                         f"تمایل خبری: {data.get('news_bias', 'نامشخص')}\n"
                         f"دلیل: {data.get('news_block_reason', 'بررسی خبر تازه کامل نیست')}\n"
@@ -5759,28 +6126,28 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     )
                 elif status == "WAIT_LONG":
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         "تمایل بازار: لانگ\n"
                         "⏳ منتظر تأیید حجم هستیم.\n"
                         "فعلاً ورود نکن."
                     )
                 elif status == "WAIT_SHORT":
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         "تمایل بازار: شورت\n"
                         "⏳ منتظر تأیید حجم هستیم.\n"
                         "فعلاً ورود نکن."
                     )
                 elif status == "WAIT_VWAP_LONG":
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         "تمایل بازار: لانگ\n"
                         "⏳ قیمت هنوز بالاتر از VWAP روزانه تثبیت نشده است.\n"
                         "فعلاً سیگنال ورود صادر نشده."
                     )
                 elif status == "WAIT_VWAP_SHORT":
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         "تمایل بازار: شورت\n"
                         "⏳ قیمت هنوز پایین‌تر از VWAP روزانه تثبیت نشده است.\n"
                         "فعلاً سیگنال ورود صادر نشده."
@@ -5788,7 +6155,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                 elif status in ("WAIT_CONFIRMATION_LONG", "WAIT_CONFIRMATION_SHORT"):
                     side = "لانگ" if status.endswith("LONG") else "شورت"
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         f"تمایل بازار: {side}\n"
                         "⏳ تأیید هم‌زمان OI و CVD هنوز کامل نیست.\n"
                         "فعلاً ورود نکن."
@@ -5799,7 +6166,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     index = confluence.get("confluence_index")
                     index_text = f"{index:.1f}/100" if isinstance(index, (int, float)) else "ناموجود"
                     message = (
-                        "🟡 پیش‌هشدار جهت‌دار SOL با هم‌گرایی کامل\n"
+                        f"🟡 پیش‌هشدار جهت‌دار {ASSET_DISPLAY} با هم‌گرایی کامل\n"
                         f"جهت پایش: {side}\n"
                         f"امتیاز: لانگ {data['long']}/5 | شورت {data['short']}/5\n"
                         f"هم‌گرایی مستقل: {index_text}\n"
@@ -5812,7 +6179,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                 elif status in ("WAIT_ADX_LONG", "WAIT_ADX_SHORT"):
                     side = "لانگ" if status.endswith("LONG") else "شورت"
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         f"تمایل بازار: {side}\n"
                         "⏳ قدرت روند باید در هر دو تایم‌فریم 5m و 15m کافی باشد.\n"
                         f"حداقل ADX: 5m={MIN_ADX_5M_FOR_ENTRY:.0f} و 15m={MIN_ADX_15M_FOR_ENTRY:.0f}.\n"
@@ -5821,7 +6188,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                 elif status in ("WAIT_DMI_LONG", "WAIT_DMI_SHORT"):
                     side = "لانگ" if status.endswith("LONG") else "شورت"
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         f"تمایل بازار: {side}\n"
                         "⏳ جهت DMI در هر دو تایم‌فریم 5m و 15m باید همسو باشد.\n"
                         "فعلاً ورود نکن."
@@ -5833,7 +6200,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     index_text = f"{index:.1f}/100" if isinstance(index, (int, float)) else "ناموجود"
                     reasons = confluence.get("reasons", [])
                     message = (
-                        "🧩 فیلتر هم‌گرایی چندلایه SOL\n"
+                        f"🧩 فیلتر هم‌گرایی چندلایه {ASSET_DISPLAY}\n"
                         f"جهت پایه: {side}\n"
                         f"شاخص هم‌گرایی: {index_text}\n"
                         "تأیید ICT/SMC، نقدینگی، ساختار، حجم و Order Flow هنوز کافی نیست.\n"
@@ -5883,6 +6250,9 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     leverage_plan = data.get("leverage_plan") or {}
                     if leverage_plan.get("status") == "CALCULATED":
                         message += "\n" + format_leverage_plan(leverage_plan)
+                    daily_performance = data.get("daily_performance")
+                    if daily_performance:
+                        message += "\n" + format_daily_performance(daily_performance)
                     await context.bot.send_message(
                         chat_id=chat_id,
                         text=message,
@@ -5913,7 +6283,7 @@ async def diagnostics_csv(update: Update, context: ContextTypes.DEFAULT_TYPE):
             document=DIAGNOSTICS_FILE,
             filename="analysis_diagnostics.csv",
             caption=(
-                "📊 گزارش تشخیصی تحلیل‌های SOL\n"
+                f"📊 گزارش تشخیصی تحلیل‌های {ASSET_DISPLAY}\n"
                 "هر ردیف، یک اجرای تحلیل و وضعیت فیلترهای آن است."
             ),
         )
@@ -6120,7 +6490,7 @@ def build_diagnostics_summary(path=DIAGNOSTICS_FILE):
     )
 
     lines = [
-        "📊 خلاصه گزارش تشخیصی SOL",
+        f"📊 خلاصه گزارش تشخیصی {ASSET_DISPLAY}",
         "━━━━━━━━━━━━━━",
         f"ردیف‌های ثبت‌شده: {len(rows)}",
         f"بازه‌های مستقل ۵ دقیقه‌ای: {sample_count}",
@@ -6298,7 +6668,7 @@ def build_shadow_summary(path=SHADOW_FILE):
         row.get("entry_gate_blocker") or "نامشخص" for row in anchors
     )
     lines = [
-        "🧪 گزارش پیشرفته Shadow Testing فیوچرز SOL",
+        f"🧪 گزارش پیشرفته Shadow Testing فیوچرز {ASSET_DISPLAY}",
         "━━━━━━━━━━━━━━",
         f"نامزدهای خام ثبت‌شده: {len(rows)}",
         f"موج‌های مستقل: {len(anchors)} | لانگ: {len(long_waves)} | شورت: {len(short_waves)}",
@@ -6612,9 +6982,9 @@ async def shadow_lab_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "راهنمای ربات تحلیل فیوچرز SOL\n\n"
-        "۱) 📊 تحلیل بازار SOL: چندتایم‌فریمی، VWAP، ADX/DMI، OI، CVD و فاکتور اخبار\n"
-        "۲) 💰 قیمت لحظه‌ای: دریافت قیمت SOL از Toobit\n"
+        f"راهنمای ربات تحلیل فیوچرز {ASSET_DISPLAY}\n\n"
+        f"۱) 📊 تحلیل بازار {ASSET_DISPLAY}: چندتایم‌فریمی، VWAP، ADX/DMI، OI، CVD و فاکتور اخبار\n"
+        f"۲) 💰 قیمت لحظه‌ای: دریافت قیمت {ASSET_DISPLAY} از Toobit\n"
         "۳) 📜 پنج تحلیل آخر: نمایش تاریخچه تحلیل‌ها\n"
         "۴) ℹ️ راهنما: همین بخش\n"
         "۵) 🤖 دستیار هوشمند AI: پرسش‌وپاسخ با زمینه تحلیل و اخبار ربات\n"
@@ -6638,7 +7008,7 @@ async def menu_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text in {"🏠 منوی اصلی", "منوی اصلی"}:
         context.user_data["ai_mode"] = False
         await menu_command(update, context)
-    elif text == "📊 تحلیل بازار SOL":
+    elif text == f"📊 تحلیل بازار {ASSET_DISPLAY}":
         context.user_data["ai_mode"] = False
         await analyze(update, context)
     elif text == "💰 قیمت لحظه‌ای":
@@ -6759,8 +7129,14 @@ def main():
         ai_provider_name = "invalid"
         logger.warning("ai_provider_configuration_invalid; AI disabled until corrected")
     logger.info(
-        "bot_started build=%s news_refresh_seconds=%d ai_provider=%s ai_configured=%s",
+        "bot_started build=%s trading_asset=%s toobit_symbol=%s "
+        "openmarket_symbol=%s data_dir=%s news_refresh_seconds=%d "
+        "ai_provider=%s ai_configured=%s",
         BOT_BUILD,
+        TRADING_ASSET,
+        TOOBIT_SYMBOL,
+        OPENMARKET_SYMBOL,
+        DATA_DIR,
         NEWS_REFRESH_INTERVAL_SECONDS,
         ai_provider_name,
         is_ai_configured(),

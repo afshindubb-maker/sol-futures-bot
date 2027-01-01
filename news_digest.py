@@ -21,6 +21,7 @@ _VERIFICATION_RANK = {
 }
 _RELEVANCE_RANK = {
     "SOL_DIRECT": 3,
+    "BTC_DIRECT": 3,
     "CRYPTO_SECURITY": 2,
     "CRYPTO_MARKET": 1,
 }
@@ -319,17 +320,26 @@ def select_news_items(news_context: dict[str, Any], max_items: int = 5) -> list[
     return candidates[:limit]
 
 
-def _impact_note(item: dict[str, Any]) -> str:
+def _impact_note(item: dict[str, Any], asset_display: str = "SOL") -> str:
     entity = item.get("entity")
     sentiment = item.get("sentiment")
     category = item.get("category")
+    asset_display = str(asset_display or "SOL").upper()
 
     if entity == "SOLANA":
-        target = "این خبر مستقیماً به اکوسیستم سولانا مربوط است."
+        target = (
+            "این خبر مستقیماً به اکوسیستم سولانا مربوط است."
+            if asset_display == "SOL"
+            else f"این خبر درباره سولاناست؛ ارتباط مستقیم آن با BTC تأیید نشده است."
+        )
     elif entity == "BITCOIN":
-        target = "این خبر درباره بیت‌کوین است و ممکن است از مسیر جو عمومی بازار بر SOL اثر غیرمستقیم بگذارد."
+        target = (
+            "این خبر مستقیماً به بیت‌کوین مربوط است."
+            if asset_display == "BTC"
+            else "این خبر درباره بیت‌کوین است و ممکن است از مسیر جو عمومی بازار بر SOL اثر غیرمستقیم بگذارد."
+        )
     else:
-        target = "ارتباط مستقیم این خبر با قیمت SOL از اطلاعات موجود قطعی نیست."
+        target = f"ارتباط مستقیم این خبر با قیمت {asset_display} از اطلاعات موجود قطعی نیست."
 
     if category == "SECURITY" or sentiment == "BEARISH":
         direction = "برچسب خودکار خبر منفی است؛ می‌تواند ریسک یا فشار روانی بازار را افزایش دهد."
@@ -343,11 +353,15 @@ def _impact_note(item: dict[str, Any]) -> str:
     return target + " " + direction
 
 
-def format_news_report(news_context: dict[str, Any], max_items: int = 5) -> str:
+def format_news_report(
+    news_context: dict[str, Any],
+    max_items: int = 5,
+    asset_display: str = "SOL",
+) -> str:
     """Build an expanded Persian report using trusted RSS titles and excerpts."""
     if not news_context.get("fresh"):
         return (
-            "📰 بولتن خبری SOL و بازار رمزارز\n"
+            f"📰 بولتن خبری {asset_display} و بازار رمزارز\n"
             "وضعیت منابع: خبر تازه در دسترس نیست یا آخرین دریافت قدیمی شده است.\n"
             "در این وضعیت خبرها نباید مبنای تصمیم تازه معاملاتی قرار بگیرند."
         )
@@ -355,7 +369,7 @@ def format_news_report(news_context: dict[str, Any], max_items: int = 5) -> str:
     items = select_news_items(news_context, max_items=max_items)
     if not items:
         return (
-            "📰 بولتن خبری SOL و بازار رمزارز\n"
+            f"📰 بولتن خبری {asset_display} و بازار رمزارز\n"
             f"منابع سالم: {_fa_digits(news_context.get('healthy_sources', 0))} از {_fa_digits(6)}\n"
             "در بازه ۷۲ ساعت اخیر خبر مهم و قابل‌نمایش با معیارهای اعتبار فعلی پیدا نشد."
         )
@@ -363,8 +377,8 @@ def format_news_report(news_context: dict[str, Any], max_items: int = 5) -> str:
     bias = _LABELS["bias"].get(news_context.get("verified_bias"), "نامشخص")
     general_bias = _LABELS["bias"].get(news_context.get("bias"), "نامشخص")
     lines = [
-        "📰 بولتن تحلیلی اخبار SOL و بازار رمزارز",
-        "بازه بررسی: ۷۲ ساعت اخیر | ترتیب: اهمیت، اعتبار منبع و ارتباط با SOL",
+        f"📰 بولتن تحلیلی اخبار {asset_display} و بازار رمزارز",
+        f"بازه بررسی: ۷۲ ساعت اخیر | ترتیب: اهمیت، اعتبار منبع و ارتباط با {asset_display}",
         f"وضعیت دریافت: تازه | منابع سالم: {_fa_digits(news_context.get('healthy_sources', 0))} از {_fa_digits(6)}",
         f"جهت‌گیری خبرهای تأییدشده: {bias} | جهت‌گیری همه خبرهای مرتبط: {general_bias}",
         f"خبرهای مهم تأییدشده: {_fa_digits(news_context.get('verified_high_count', 0))}",
@@ -387,7 +401,7 @@ def format_news_report(news_context: dict[str, Any], max_items: int = 5) -> str:
             f"برچسب احساس خبر: {sentiment} | اعتبار: {verification}",
             f"ناشر: {source} | انتشار: {_published_at(item)}",
             "خلاصهٔ خبر: " + summary,
-            "برداشت محتاطانه: " + _impact_note(item),
+            "برداشت محتاطانه: " + _impact_note(item, asset_display),
         ])
         url = str(item.get("url") or "").strip()
         if urlparse(url).scheme == "https" and urlparse(url).netloc:
