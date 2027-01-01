@@ -61,9 +61,13 @@ class RiskManagementTests(unittest.TestCase):
             long_score=5, short_score=1, adx_5m=30, adx_15m=28,
             btc_context={"sol_alignment": "BTC_SUPPORTS_SOL"},
             risk_limits=self.limits, equity_usdt=1000, risk_budget_pct=0.5,
+            contract_multiplier=1,
+            contract_quantity_step=0.01,
+            min_contracts=0.01,
+            max_contracts=1_000_000,
         )
         self.assertEqual(plan["risk_budget_usdt"], 5.0)
-        self.assertAlmostEqual(plan["position_notional_usdt"], 5.0 / 0.015)
+        self.assertAlmostEqual(plan["position_notional_usdt"], 333.0)
         self.assertEqual(plan["sizing_status"], "ESTIMATED_FROM_CONFIGURED_EQUITY")
 
     def test_missing_direction_or_limits_never_guesses(self):
