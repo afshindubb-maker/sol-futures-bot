@@ -15,6 +15,7 @@ from toobit_account import (
     fetch_regular_order_v2,
     fetch_trigger_execution_details,
     format_account_snapshot,
+    parse_usdt_futures_equity,
     format_trigger_execution_report,
     signed_get,
 )
@@ -294,6 +295,32 @@ class ToobitAccountTests(unittest.TestCase):
         self.assertIn("قیمت لیکوییدیشن", report)
         self.assertIn("فقط‌خواندنی", report)
 
+
+
+    def test_equity_uses_realized_wallet_balance_and_excludes_unrealized_pnl(self):
+        result = parse_usdt_futures_equity([
+            {"coin": "BTC", "balance": "1.0", "availableBalance": "1.0"},
+            {
+                "coin": "USDT",
+                "balance": "93.75",
+                "availableBalance": "70.25",
+                "crossUnRealizedPnl": "4.50",
+            },
+        ])
+        self.assertEqual(result["equity_usdt"], 93.75)
+        self.assertEqual(result["wallet_balance_usdt"], 93.75)
+        self.assertEqual(result["available_margin_usdt"], 70.25)
+        self.assertEqual(result["unrealized_pnl_usdt"], 4.50)
+        self.assertEqual(
+            result["equity_basis"],
+            "REALIZED_WALLET_BALANCE_EXCLUDES_UNREALIZED_PNL",
+        )
+
+    def test_equity_parser_fails_closed_without_valid_usdt_wallet_balance(self):
+        with self.assertRaises(ToobitAccountError):
+            parse_usdt_futures_equity([{"coin": "BTC", "balance": "1"}])
+        with self.assertRaises(ToobitAccountError):
+            parse_usdt_futures_equity([{"coin": "USDT", "balance": "0"}])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
