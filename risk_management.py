@@ -1,4 +1,4 @@
-"""Risk-aware leverage planning for SOL futures.
+"""Risk-aware position planning for supported USDT-M futures assets.
 
 This module is deliberately calculation-only: it never changes account leverage
 or submits orders. Exchange limits must come from the live Toobit risk-limit API.
@@ -364,6 +364,12 @@ def format_leverage_plan(plan):
         f"• اهرم محاسبه‌شده: {plan['recommended_leverage']}x "
         f"(سقف محافظه‌کارانه از جدول عمومی: {plan['exchange_max_leverage']}x)",
     ]
+
+    if plan.get("exchange_quantity_limit_applied"):
+        lines.append(
+            f"• حجم به سقف حداکثر مجاز صرافی محدود شد: "
+            f"{plan['exchange_max_contracts']:.4f} قرارداد"
+        )
 
     if plan.get("sizing_status") in {
         "ESTIMATED_FROM_LIVE_EQUITY",
