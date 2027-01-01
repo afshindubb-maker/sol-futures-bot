@@ -176,6 +176,21 @@ class ShadowExperimentTests(unittest.TestCase):
         self.assertEqual(by_direction["LONG"], ["long-0", "long-10"])
         self.assertEqual(by_direction["SHORT"], ["short-5"])
 
+    def test_missing_five_minute_sample_splits_confirmation_episode(self):
+        rows = [
+            make_row(0, sample_id="confirmed-0",
+                     long_dmi_ok="TRUE", long_cvd_ok="TRUE"),
+            make_row(10, sample_id="confirmed-10",
+                     long_dmi_ok="TRUE", long_cvd_ok="TRUE"),
+        ]
+
+        episodes = group_directional_confirmation_episodes(rows)
+
+        self.assertEqual(
+            [[row["sample_id"] for row in episode] for episode in episodes],
+            [["confirmed-0"], ["confirmed-10"]],
+        )
+
     def test_sample_csv_confirmation_pattern_forms_four_diagnostic_episodes(self):
         confirmation = [
             False, False, True, True, False, True, False,
