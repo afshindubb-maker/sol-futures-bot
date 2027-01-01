@@ -6688,7 +6688,7 @@ def build_shadow_summary(path=SHADOW_FILE):
     short_waves = [row for row in anchors if row.get("direction") == "SHORT"]
     confirmation_episodes = group_directional_confirmation_episodes(
         rows,
-        max_gap_seconds=SHADOW_WAVE_MAX_GAP_MINUTES * 60,
+        max_gap_seconds=5 * 60,
     )
     long_confirmation_episodes = [
         episode for episode in confirmation_episodes
@@ -6749,7 +6749,7 @@ def build_shadow_summary(path=SHADOW_FILE):
                 f"{len(episode)} کندل ۵دقیقه‌ای"
             )
     lines.append(
-        "با رد شدن DMI یا CVD چرخه بسته می‌شود؛ این چرخه‌ها فقط وضعیت هم‌زمان DMI+CVD را توصیف می‌کنند و نمونهٔ مستقل معاملاتی محسوب نمی‌شوند."
+        "با رد شدن DMI یا CVD، یا ثبت‌نشدن کندل متوالی ۵دقیقه‌ای، چرخه بسته می‌شود؛ OI عمداً جزو این تعریف نیست. این چرخه‌ها نمونهٔ مستقل معاملاتی محسوب نمی‌شوند."
     )
 
     # BTC context is stored on new Shadow candidates so its observed effect
