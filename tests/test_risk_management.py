@@ -97,5 +97,22 @@ class RiskManagementTests(unittest.TestCase):
         self.assertIn("بدون تغییر حساب", rendered)
 
 
+
+    def test_btc_primary_does_not_apply_sol_cross_market_penalty(self):
+        plan = recommend_leverage(
+            direction="LONG", price=100, atr=0.5,
+            long_score=5, short_score=0, adx_5m=35, adx_15m=32,
+            btc_context={"sol_alignment": "BTC_CONFLICTS_WITH_SOL"},
+            risk_limits=self.limits,
+            target_asset="BTC",
+            equity_usdt=80,
+            risk_budget_pct=0.5,
+        )
+        self.assertEqual(plan["target_asset"], "BTC")
+        self.assertEqual(plan["btc_alignment"], "BTC_PRIMARY_ASSET")
+        self.assertEqual(plan["btc_factor"], 1.0)
+        self.assertAlmostEqual(plan["risk_budget_usdt"], 0.4)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
