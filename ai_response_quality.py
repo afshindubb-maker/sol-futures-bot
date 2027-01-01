@@ -190,12 +190,27 @@ def format_ai_market_snapshot(context, asset_display="SOL"):
     if isinstance(daily_performance, dict):
         daily_status = daily_performance.get("status")
         if daily_status == "READY":
-            change = _number(daily_performance.get("change_24h_usdt"), 2)
-            target = _number(daily_performance.get("target_usdt"), 2)
+            try:
+                change = float(daily_performance.get("change_24h_usdt"))
+                if not math.isfinite(change):
+                    change = None
+            except (TypeError, ValueError, OverflowError):
+                change = None
+            try:
+                target = float(daily_performance.get("target_usdt"))
+                if not math.isfinite(target):
+                    target = None
+            except (TypeError, ValueError, OverflowError):
+                target = None
             if change is not None:
-                lines.append(f"تغییر موجودی کیف پول در ۲۴ ساعت: {change:+.2f} USDT")
+                lines.append(
+                    "تغییر موجودی کیف پول در ۲۴ ساعت: "
+                    + _fa_digits(f"{change:+.2f}") + " USDT"
+                )
             if target is not None:
-                lines.append(f"هدف سنجش ۲۴ ساعته: {target:.2f} USDT")
+                lines.append(
+                    "هدف سنجش ۲۴ ساعته: " + _fa_digits(f"{target:.2f}") + " USDT"
+                )
         elif daily_status == "BASELINE_STALE":
             lines.append("سود/زیان ۲۴ ساعته: خط مبنای موجودی قدیمی است و عدد معتبر نداریم.")
         elif daily_status == "COLLECTING_24H_BASELINE":
