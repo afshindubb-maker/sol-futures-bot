@@ -101,7 +101,7 @@ def recommend_leverage(
     contract_multiplier=None,
     contract_quantity_step=None,
     min_contracts=None,
-    min_notional_usdt=None,
+    max_contracts=None,
     taker_fee_rate=0.0008,
     stop_atr_multiple=1.5,
     stop_buffer_multiple=1.5,
@@ -177,8 +177,8 @@ def recommend_leverage(
     margin_usage_pct = _finite(max_margin_usage_pct)
     multiplier = _finite(contract_multiplier)
     min_qty = _finite(min_contracts)
+    max_qty = _finite(max_contracts)
     quantity_step = _finite(contract_quantity_step)
-    min_notional = _finite(min_notional_usdt)
     fee_rate = _finite(taker_fee_rate)
 
     result = {
@@ -212,6 +212,9 @@ def recommend_leverage(
         "position_quantity_base": None,
         "contract_quantity": None,
         "contract_multiplier": multiplier,
+        "exchange_min_contracts": min_qty,
+        "exchange_max_contracts": max_qty,
+        "exchange_quantity_limit_applied": False,
         "initial_margin_estimate_usdt": None,
         "actual_stop_loss_risk_usdt": None,
         "estimated_round_trip_taker_fee_usdt": None,
@@ -238,10 +241,19 @@ def recommend_leverage(
             result["sizing_status"] = "INVALID_RISK_BUDGET_SETTING"
         return result
 
-    if available is None or available <= 0:
+    if available is None:
+        if str(equity_source or "").startswith("TOOBIT"):
+            result["sizing_status"] = "AVAILABLE_MARGIN_UNAVAILABLE"
+            return result
         available = equity
         result["available_margin_usdt"] = available
-        result["available_margin_basis"] = "FALLBACK_TO_WALLET_EQUITY"
+        result["available_margin_basis"] = "CONFIGURED_EQUITY_FALLBACK"
+    if available <= 0:
+        result["sizing_status"] = "NO_AVAILABLE_MARGIN"
+        return result
+    # Never use more available margin than the realized wallet balance.
+    available = min(available, equity)
+    result["available_margin_usdt"] = available
 
     if margin_usage_pct is None or not 1 <= margin_usage_pct <= 100:
         result["sizing_status"] = "INVALID_MARGIN_USAGE_SETTING"
@@ -276,12 +288,21 @@ def recommend_leverage(
 
     planned_quantity_base = planned_notional / price_value
     planned_contracts = None
-    if multiplier is not None and multiplier > 0:
-        raw_contracts = planned_quantity_base / multiplier
-        if quantity_step is not None and quantity_step > 0:
-            planned_contracts = _floor_contract_quantity(raw_contracts, quantity_step)
-        else:
-            planned_contracts = raw_contracts
+    # A quantity estimate is not trustworthy without every live contract rule.
+    if (
+        multiplier is None or multiplier <= 0
+        or quantity_step is None or quantity_step <= 0
+        or min_qty is None or min_qty <= 0
+        or max_qty is None or max_qty < min_qty
+    ):
+        result["sizing_status"] = "CONTRACT_SPEC_UNAVAILABLE"
+        return result
+
+    raw_contracts = planned_quantity_base / multiplier
+    planned_contracts = _floor_contract_quantity(raw_contracts, quantity_step)
+    if planned_contracts is not None and planned_contracts > max_qty:
+        planned_contracts = _floor_contract_quantity(max_qty, quantity_step)
+        result["exchange_quantity_limit_applied"] = True
         if planned_contracts is None or planned_contracts <= 0:
             result["sizing_status"] = "INVALID_CONTRACT_QUANTITY"
             return result
@@ -295,15 +316,6 @@ def recommend_leverage(
         planned_quantity_base = planned_contracts * multiplier
 
     actual_notional = planned_quantity_base * price_value
-    if min_notional is not None and min_notional > 0 and actual_notional < min_notional:
-        result.update({
-            "position_notional_usdt": actual_notional,
-            "position_quantity_base": planned_quantity_base,
-            "contract_quantity": planned_contracts,
-            "sizing_status": "BELOW_MINIMUM_NOTIONAL",
-        })
-        return result
-
     actual_risk = actual_notional * stop_pct
     round_trip_fees = actual_notional * fee_rate * 2.0
     gross_tp1 = actual_risk
