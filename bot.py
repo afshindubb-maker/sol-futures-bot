@@ -3794,14 +3794,16 @@ def _translate_news_headlines(items, max_items=5):
     retry_candidates = [
         item for item in candidates if item not in fresh_candidates
     ]
+    eligible_count = len(candidates)
+    fresh_count = len(fresh_candidates)
+    retry_count = len(retry_candidates)
     selected_count = max(0, min(8, int(max_items)))
     candidates = (fresh_candidates + retry_candidates)[:selected_count]
     logger.info(
         "news_headline_translation_queue total=%d displayable=%d valid_current=%d "
         "rejected_current=%d retry_cooldown=%d eligible=%d fresh=%d retry=%d selected=%d",
         len(items), len(displayable), len(already_valid), len(rejected_current),
-        len(in_cooldown), len(candidates), len(fresh_candidates),
-        len(retry_candidates), len(candidates),
+        len(in_cooldown), eligible_count, fresh_count, retry_count, len(candidates),
     )
     if not candidates:
         return 0
