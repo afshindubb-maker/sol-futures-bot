@@ -78,6 +78,7 @@ def recommend_leverage(
     adx_15m,
     btc_context,
     risk_limits,
+    target_asset="SOL",
     equity_usdt=None,
     risk_budget_pct=0.5,
     stop_atr_multiple=1.5,
@@ -128,13 +129,17 @@ def recommend_leverage(
         trend_factor = 0.75
 
     btc_context = btc_context if isinstance(btc_context, dict) else {}
-    alignment = btc_context.get("sol_alignment", "BTC_MIXED")
-    if alignment == "BTC_CONFLICTS_WITH_SOL":
-        btc_factor = 0.75
-    elif alignment == "BTC_SUPPORTS_SOL":
+    if str(target_asset or "").upper() == "BTC":
+        alignment = "BTC_PRIMARY_ASSET"
         btc_factor = 1.0
     else:
-        btc_factor = 0.85
+        alignment = btc_context.get("sol_alignment", "BTC_MIXED")
+        if alignment == "BTC_CONFLICTS_WITH_SOL":
+            btc_factor = 0.75
+        elif alignment == "BTC_SUPPORTS_SOL":
+            btc_factor = 1.0
+        else:
+            btc_factor = 0.85
 
     raw_target = min(float(exchange_max), float(volatility_ceiling))
     context_target = raw_target * score_factor * trend_factor * btc_factor
@@ -153,6 +158,7 @@ def recommend_leverage(
         "trend_factor": trend_factor,
         "btc_factor": btc_factor,
         "btc_alignment": alignment,
+        "target_asset": str(target_asset or "SOL").upper(),
         "equity_usdt": None,
         "risk_budget_usdt": None,
         "position_notional_usdt": None,
