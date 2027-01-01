@@ -162,9 +162,100 @@ def summarize_bitcoin_context(
     }
 
 
+
+
+def summarize_primary_bitcoin_context(frames, primary_price=None, oi=None, cvd=None):
+    """Describe BTC as the traded asset without treating it as its own cross-market vote."""
+    frames = frames if isinstance(frames, dict) else {}
+    trends = {
+        timeframe: _trend(frames.get(timeframe))
+        for timeframe in ("5m", "15m", "1h")
+    }
+    higher = (trends["15m"]["bias"], trends["1h"]["bias"])
+    if higher == ("BULLISH", "BULLISH"):
+        bias = "BULLISH"
+    elif higher == ("BEARISH", "BEARISH"):
+        bias = "BEARISH"
+    elif "INSUFFICIENT_DATA" in higher:
+        bias = "UNAVAILABLE"
+    else:
+        bias = "MIXED"
+
+    oi = oi if isinstance(oi, dict) else {}
+    cvd = cvd if isinstance(cvd, dict) else {}
+    return {
+        "status": "PRIMARY_ASSET",
+        "source_symbol": "BTC-SWAP-USDT",
+        "openmarket_symbol": "BTCUSDT",
+        "price": _number_or_none(primary_price) or trends["5m"]["close"],
+        "bias": bias,
+        "trend_5m": trends["5m"]["bias"],
+        "trend_15m": trends["15m"]["bias"],
+        "trend_1h": trends["1h"]["bias"],
+        "return_15m_pct": _return_pct(frames.get("5m"), 3),
+        "return_1h_pct": _return_pct(frames.get("15m"), 4),
+        "return_4h_pct": _return_pct(frames.get("1h"), 4),
+        "sol_btc_correlation_6h": None,
+        "sol_btc_beta_6h": None,
+        "correlation_samples": 0,
+        "sol_alignment": "BTC_PRIMARY_ASSET",
+        "oi": {
+            "available": bool(oi),
+            "change_pct": _number_or_none(
+                oi.get("change_oi_base_pct", oi.get("change_oi_sol_pct"))
+            ),
+            "interval_bias": oi.get("interval_bias"),
+            "rising_intervals": oi.get("rising_intervals"),
+            "falling_intervals": oi.get("falling_intervals"),
+        },
+        "cvd": {
+            "available": bool(cvd),
+            "net_delta_pct": _number_or_none(cvd.get("net_delta_pct")),
+            "direction": cvd.get("direction"),
+            "positive_intervals": cvd.get("positive_intervals"),
+            "negative_intervals": cvd.get("negative_intervals"),
+        },
+        "research_only": True,
+        "signal_direction_unchanged": "PRIMARY_BTC_ANALYSIS",
+        "note": "بیت‌کوین دارایی اصلی تحلیل است؛ همبستگی با خودش محاسبه یا به‌عنوان تأیید مستقل دوباره‌شماری نمی‌شود.",
+    }
+
+
 def format_bitcoin_context(context):
     if not isinstance(context, dict) or context.get("status") == "UNAVAILABLE":
         return "₿ زمینه بیت‌کوین: داده در دسترس نیست.\n"
+    if context.get("status") == "PRIMARY_ASSET":
+        bias_labels = {
+            "BULLISH": "صعودی",
+            "BEARISH": "نزولی",
+            "MIXED": "ترکیبی",
+            "UNAVAILABLE": "ناموجود",
+        }
+        oi = context.get("oi") or {}
+        cvd = context.get("cvd") or {}
+        return "\n".join([
+            "₿ بیت‌کوین دارایی اصلی تحلیل است",
+            "روند 5m/15m/1h: "
+            + "/".join(
+                bias_labels.get(context.get("trend_" + tf), "ناموجود")
+                for tf in ("5m", "15m", "1h")
+            ),
+            "تمایل تایم‌فریم‌های بالاتر: "
+            + bias_labels.get(context.get("bias"), "ناموجود"),
+            "OI بیت‌کوین: "
+            + (
+                f"{oi['change_pct']:+.3f}% / {oi.get('interval_bias', 'نامشخص')}"
+                if oi.get("available") and isinstance(oi.get("change_pct"), (int, float))
+                else "ناموجود"
+            ),
+            "CVD بیت‌کوین: "
+            + (
+                f"{cvd['net_delta_pct']:+.3f}% / {cvd.get('direction', 'نامشخص')}"
+                if cvd.get("available") and isinstance(cvd.get("net_delta_pct"), (int, float))
+                else "ناموجود"
+            ),
+            "همبستگی با خود BTC محاسبه نمی‌شود و رأی مستقل تکراری ندارد.",
+        ]) + "\n"
     bias_labels = {
         "BULLISH": "صعودی",
         "BEARISH": "نزولی",
