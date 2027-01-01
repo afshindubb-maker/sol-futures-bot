@@ -33,7 +33,7 @@ jobs:
 
       - name: Check Python syntax
         run: |
-          python -m py_compile bot.py ai_provider.py news_digest.py storage_paths.py shadow_experiments.py market_intelligence.py cross_market.py risk_management.py toobit_account.py order_safety.py toobit_execution.py exit_research.py telegram_report_utils.py
+          python -m py_compile bot.py ai_provider.py news_digest.py storage_paths.py shadow_experiments.py market_intelligence.py cross_market.py risk_management.py toobit_account.py order_safety.py asset_config.py capital_tracker.py toobit_execution.py exit_research.py telegram_report_utils.py
 
       - name: Run complete regression suite
         run: python -m unittest discover -s tests -v
@@ -52,6 +52,25 @@ jobs:
           assert os.path.basename(bot.DATA_DIR) == "btc", bot.DATA_DIR
           assert bot.MAIN_MENU.keyboard[0][0].text == "📊 تحلیل بازار BTC"
           assert any(item[0] == "google_btc" for item in bot.NEWS_FEEDS)
+          assert bot.get_candles.__defaults__[0] == "BTC-SWAP-USDT"
+          assert bot.get_openmarket_open_interest.__defaults__[1] == "BTCUSDT"
+          assert bot.get_openmarket_cvd.__defaults__[1] == "BTCUSDT"
+          assert bot.get_toobit_contract_spec.__defaults__[0] == "BTC-SWAP-USDT"
+
+          btc_article = bot._news_classify_article({
+              "title": "Bitcoin ETF issuer announces a new approval",
+              "summary": "Bitcoin BTC institutional flows and market adoption",
+              "source_domain": "coindesk.com",
+          })
+          assert btc_article["entity"] == "BITCOIN", btc_article
+          assert btc_article["relevance"] == "BTC_DIRECT", btc_article
+          sol_article = bot._news_classify_article({
+              "title": "Solana network outage affects validators",
+              "summary": "Solana blockchain validator infrastructure",
+              "source_domain": "coindesk.com",
+          })
+          assert sol_article["entity"] == "SOLANA", sol_article
+          assert sol_article["relevance"] == "CRYPTO_MARKET", sol_article
           bot.validate_handlers()
           print("BTC primary-asset runtime configuration: PASSED")
           print("- Toobit BTC perpetual symbol: OK")
