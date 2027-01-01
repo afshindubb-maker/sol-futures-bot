@@ -38,7 +38,7 @@ from telegram.ext import (
 from telegram.error import InvalidToken
 
 from market_intelligence import append_market_intelligence_csv, build_market_intelligence, evaluate_signal_confluence, format_market_intelligence, format_signal_confluence
-from shadow_experiments import build_shadow_experiment_report, group_shadow_waves
+from shadow_experiments import (build_shadow_experiment_report, group_shadow_waves, group_directional_confirmation_episodes)
 from telegram_report_utils import split_telegram_message
 from exit_research import classify_first_sl_tp1_touch
 from cross_market import format_bitcoin_context, summarize_bitcoin_context
@@ -6682,6 +6682,19 @@ def build_shadow_summary(path=SHADOW_FILE):
     anchors = _shadow_wave_anchors(rows)
     long_waves = [row for row in anchors if row.get("direction") == "LONG"]
     short_waves = [row for row in anchors if row.get("direction") == "SHORT"]
+    confirmation_episodes = group_directional_confirmation_episodes(
+        rows,
+        max_gap_seconds=SHADOW_WAVE_MAX_GAP_MINUTES * 60,
+    )
+    long_confirmation_episodes = [
+        episode for episode in confirmation_episodes
+        if str(episode[0].get("direction") or "").strip().upper() == "LONG"
+    ]
+    short_confirmation_episodes = [
+        episode for episode in confirmation_episodes
+        if str(episode[0].get("direction") or "").strip().upper() == "SHORT"
+    ]
+    confirmed_candidate_count = sum(len(episode) for episode in confirmation_episodes)
     blocker_counts = Counter(
         row.get("entry_gate_blocker") or "نامشخص" for row in anchors
     )
@@ -6689,16 +6702,51 @@ def build_shadow_summary(path=SHADOW_FILE):
         f"🧪 گزارش پیشرفته Shadow Testing فیوچرز {ASSET_DISPLAY}",
         "━━━━━━━━━━━━━━",
         f"نامزدهای خام ثبت‌شده: {len(rows)}",
-        f"موج‌های مستقل: {len(anchors)} | لانگ: {len(long_waves)} | شورت: {len(short_waves)}",
-        f"تعریف موج: نامزدهای هم‌جهت با فاصله حداکثر {SHADOW_WAVE_MAX_GAP_MINUTES} دقیقه؛ فقط اولین نامزد هر موج در آمار اصلی شمرده می‌شود.",
+        f"خوشه‌های موجی برای آمار اصلی: {len(anchors)} | لانگ: {len(long_waves)} | شورت: {len(short_waves)}",
+        f"تعریف خوشه: نامزدهای هم‌جهت با فاصله حداکثر {SHADOW_WAVE_MAX_GAP_MINUTES} دقیقه؛ فقط اولین نامزد هر خوشه در آمار اصلی شمرده می‌شود.",
+        "این خوشه‌بندی از شمارش چندباره نامزدهای نزدیک جلوگیری می‌کند؛ استقلال آماری کامل، به‌ویژه در افق‌های ۳۰ و ۶۰ دقیقه، تضمین نمی‌شود.",
         "━━━━━━━━━━━━━━",
-        "🔎 علت رد موتور اصلی (بر اساس اولین نامزد هر موج):",
+        "🔎 علت رد موتور اصلی (بر اساس اولین نامزد هر خوشه):",
     ]
     if blocker_counts:
         for label, count in blocker_counts.most_common(5):
             lines.append(f"• {label}: {count}")
     else:
         lines.append("• داده‌ای موجود نیست")
+
+    lines.extend([
+        "━━━━━━━━━━━━━━",
+        "🧭 چرخه‌های تأیید هم‌زمان DMI+CVD (تحلیل تکمیلی؛ در آمار خوشه‌های موجی شمرده نمی‌شوند):",
+        (
+            f"کندل‌های دارای هر دو تأیید: {confirmed_candidate_count} | "
+            f"چرخه‌ها: {len(confirmation_episodes)} | "
+            f"لانگ: {len(long_confirmation_episodes)} | "
+            f"شورت: {len(short_confirmation_episodes)}"
+        ),
+    ])
+    for direction_label, episodes in (
+        ("لانگ", long_confirmation_episodes),
+        ("شورت", short_confirmation_episodes),
+    ):
+        if not episodes:
+            lines.append(f"• {direction_label}: چرخهٔ تأییدشده‌ای ثبت نشده است.")
+            continue
+        for episode_index, episode in enumerate(episodes, start=1):
+            start_time = str(episode[0].get("candle_close_time_utc") or "نامشخص")
+            end_time = str(episode[-1].get("candle_close_time_utc") or "نامشخص")
+            start_label = start_time[:16].replace("T", " ")
+            end_label = end_time[:16].replace("T", " ")
+            time_label = (
+                start_label if start_label == end_label
+                else f"{start_label} تا {end_label}"
+            )
+            lines.append(
+                f"• {direction_label} #{episode_index}: {time_label} UTC | "
+                f"{len(episode)} کندل ۵دقیقه‌ای"
+            )
+    lines.append(
+        "با رد شدن DMI یا CVD چرخه بسته می‌شود؛ این چرخه‌ها فقط وضعیت هم‌زمان DMI+CVD را توصیف می‌کنند و نمونهٔ مستقل معاملاتی محسوب نمی‌شوند."
+    )
 
     # BTC context is stored on new Shadow candidates so its observed effect
     # can be measured separately from the unchanged SOL entry rules.
@@ -6710,7 +6758,7 @@ def build_shadow_summary(path=SHADOW_FILE):
     }
     lines.extend([
         "━━━━━━━━━━━━━━",
-        "₿ بررسی زمینه BTC روی موج‌ها (میانگین ۶۰ دقیقه‌ای خالص):",
+        "₿ بررسی زمینه BTC روی خوشه‌های موجی (میانگین ۶۰ دقیقه‌ای خالص):",
     ])
     for btc_bias, label in btc_bias_labels.items():
         subset = [
@@ -6737,17 +6785,17 @@ def build_shadow_summary(path=SHADOW_FILE):
         average = _shadow_average(net_values)
         wins = sum(value > 0 for value in net_values)
         lines.append(
-            f"• {label}: موج {len(subset)} | تکمیل ۶۰m {len(measured)} | "
+            f"• {label}: خوشه {len(subset)} | تکمیل ۶۰m {len(measured)} | "
             f"مثبت خالص {wins} | میانگین خالص {average:+.3f}%"
             if average is not None
-            else f"• {label}: موج {len(subset)} | هنوز نتیجه ۶۰ دقیقه‌ای کافی نیست"
+            else f"• {label}: خوشه {len(subset)} | هنوز نتیجه ۶۰ دقیقه‌ای کافی نیست"
         )
     lines.extend([
         "اطلاعات BTC فقط برای نامزدهای جدید موجود است؛ رکوردهای قدیمی بدون زمینه BTC در گروه ناموجود شمرده می‌شوند.",
         "━━━━━━━━━━━━━━",
         f"💸 فرض پیش‌فرض هزینه رفت‌وبرگشت نامزدهای جدید: {SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT:.3f}%",
         "هزینه فرضی هر نامزد هنگام ثبت ذخیره می‌شود؛ این عدد نرخ تأییدشده حساب Toobit نیست و با متغیر SHADOW_ESTIMATED_ROUND_TRIP_COST_PCT قابل تنظیم است.",
-        "📈 نتایج موج‌ها (بازده جهت‌دار؛ نماینده هر موج = اولین نامزد):",
+        "📈 نتایج خوشه‌های موجی (بازده جهت‌دار؛ نماینده هر خوشه = اولین نامزد):",
     ])
 
     for horizon in SHADOW_HORIZONS_MINUTES:
@@ -6812,7 +6860,7 @@ def build_shadow_summary(path=SHADOW_FILE):
                 if row.get(f"outcome_{suffix}") in ("POSITIVE", "NEGATIVE", "FLAT")
             ]
             if not directional:
-                lines.append(f"  {label}: موج تکمیل‌شده‌ای ندارد.")
+                lines.append(f"  {label}: خوشهٔ تکمیل‌شده‌ای ندارد.")
                 continue
             dir_net = []
             for row in directional:
