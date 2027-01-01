@@ -77,5 +77,19 @@ class CapitalTrackerTests(unittest.TestCase):
             self.assertFalse(result["loss_limit_reached"])
             self.assertIsNone(result["loss_limit_pct"])
 
+
+    def test_stale_baseline_does_not_claim_a_24h_profit_or_loss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "equity.json")
+            record_equity_snapshot(path, 80, timestamp=1_800_000_000)
+            result = record_equity_snapshot(
+                path, 90, timestamp=1_800_000_000 + 26 * 60 * 60
+            )
+            self.assertEqual(result["status"], "BASELINE_STALE")
+            self.assertIsNone(result["change_24h_usdt"])
+            self.assertFalse(result["target_reached"])
+            self.assertFalse(result["loss_limit_reached"])
+            self.assertIn("خط مبنای موجودی قدیمی است", format_daily_performance(result))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
