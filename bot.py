@@ -1274,14 +1274,20 @@ def get_toobit_equity_snapshot(force_refresh=False):
         except (TypeError, ValueError):
             target_usdt = 30.0
         try:
-            loss_limit_usdt = float(os.getenv("TRADING_DAILY_LOSS_LIMIT_USDT", "10"))
+            raw_loss_limit = os.getenv("TRADING_DAILY_LOSS_LIMIT_USDT", "").strip()
+            loss_limit_usdt = float(raw_loss_limit) if raw_loss_limit else None
         except (TypeError, ValueError):
-            loss_limit_usdt = 10.0
+            loss_limit_usdt = None
+        try:
+            loss_limit_pct = float(os.getenv("TRADING_DAILY_LOSS_LIMIT_PCT", "2"))
+        except (TypeError, ValueError):
+            loss_limit_pct = 2.0
         snapshot["daily_performance"] = record_equity_snapshot(
             EQUITY_HISTORY_FILE,
             snapshot["equity_usdt"],
             target_usdt=target_usdt,
             loss_limit_usdt=loss_limit_usdt,
+            loss_limit_pct=loss_limit_pct,
         )
     except Exception as error:
         logger.warning(
