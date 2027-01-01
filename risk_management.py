@@ -137,8 +137,18 @@ def recommend_leverage(
     risk_denominator = stop_pct * buffer_multiple + mmr + fee_buffer
     volatility_ceiling = max(1, int(math.floor(1.0 / risk_denominator)))
 
-    score = max(float(long_score or 0), float(short_score or 0))
-    score_factor = 1.0 if score >= 5 else 0.90 if score >= 4 else 0.75
+    # Quality must be evaluated using the candidate side only. A high score
+    # on the opposite side must never increase the selected trade's leverage.
+    candidate_score = (
+        _finite(long_score) if direction == "LONG" else _finite(short_score)
+    )
+    if candidate_score is None:
+        candidate_score = 0.0
+    score_factor = (
+        1.0 if candidate_score >= 5
+        else 0.90 if candidate_score >= 4
+        else 0.75
+    )
     adx_values = [_finite(adx_5m), _finite(adx_15m)]
     if any(value is None for value in adx_values):
         trend_factor = 0.85
