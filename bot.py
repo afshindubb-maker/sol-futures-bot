@@ -3986,6 +3986,48 @@ def _optional_finite_float(value):
     return number if math.isfinite(number) else None
 
 
+def apply_daily_performance_guard(analysis):
+    """Apply a realized-wallet daily stop without rewriting the technical signal."""
+    if not isinstance(analysis, dict):
+        return analysis
+    daily = analysis.get("daily_performance")
+    if not isinstance(daily, dict) or daily.get("status") != "READY":
+        return analysis
+
+    reason = None
+    if daily.get("target_reached"):
+        reason = "PROFIT_TARGET_REACHED"
+    elif daily.get("loss_limit_reached"):
+        reason = "LOSS_LIMIT_REACHED"
+    if reason is None:
+        return analysis
+
+    analysis["technical_direction_before_daily_guard"] = (
+        analysis.get("technical_direction") or analysis.get("direction")
+    )
+    analysis["daily_guard_status"] = reason
+    analysis["direction"] = "NO TRADE"
+
+    try:
+        change = float(daily.get("change_24h_usdt", 0.0))
+        if not math.isfinite(change):
+            change = 0.0
+    except (TypeError, ValueError, OverflowError):
+        change = 0.0
+
+    if reason == "PROFIT_TARGET_REACHED":
+        logger.info(
+            "daily_performance_guard reason=%s change_24h_usdt=%.4f",
+            reason, change,
+        )
+    else:
+        logger.warning(
+            "daily_performance_guard reason=%s change_24h_usdt=%.4f",
+            reason, change,
+        )
+    return analysis
+
+
 def analyze_market():
     """Analyze SOL and add Bitcoin context without changing existing SOL entry gates."""
     with ThreadPoolExecutor(max_workers=16) as executor:
@@ -4596,18 +4638,7 @@ def analyze_market():
         result["daily_performance"] = equity_snapshot.get(
             "daily_performance", {"status": equity_snapshot.get("status")}
         )
-        daily_guard = result["daily_performance"]
-        if isinstance(daily_guard, dict) and daily_guard.get("status") == "READY":
-            if daily_guard.get("target_reached"):
-                result["technical_direction_before_daily_guard"] = result.get("direction")
-                result["daily_guard_status"] = "PROFIT_TARGET_REACHED"
-                result["direction"] = "NO TRADE"
-                logger.info("daily_performance_guard reason=PROFIT_TARGET_REACHED change_24h_usdt=%.4f", daily_guard.get("change_24h_usdt", 0.0))
-            elif daily_guard.get("loss_limit_reached"):
-                result["technical_direction_before_daily_guard"] = result.get("direction")
-                result["daily_guard_status"] = "LOSS_LIMIT_REACHED"
-                result["direction"] = "NO TRADE"
-                logger.warning("daily_performance_guard reason=LOSS_LIMIT_REACHED change_24h_usdt=%.4f", daily_guard.get("change_24h_usdt", 0.0))
+        apply_daily_performance_guard(result)
 
         result["leverage_plan"] = recommend_leverage(
             direction=result.get("direction"),
