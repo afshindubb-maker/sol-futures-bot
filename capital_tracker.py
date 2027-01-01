@@ -6,6 +6,7 @@ import os
 
 WINDOW_SECONDS = 24 * 60 * 60
 RETENTION_SECONDS = 7 * WINDOW_SECONDS
+MAX_BASELINE_AGE_SECONDS = WINDOW_SECONDS + 60 * 60
 
 
 def record_equity_snapshot(
@@ -97,6 +98,23 @@ def record_equity_snapshot(
         baseline_candidates,
         key=lambda item: float(item["timestamp"]),
     )
+    baseline_age = now - float(baseline["timestamp"])
+    if baseline_age > MAX_BASELINE_AGE_SECONDS:
+        return {
+            "status": "BASELINE_STALE",
+            "current_equity_usdt": equity,
+            "baseline_equity_usdt": float(baseline["equity_usdt"]),
+            "baseline_age_seconds": baseline_age,
+            "change_24h_usdt": None,
+            "target_usdt": target,
+            "remaining_to_target_usdt": None,
+            "target_reached": False,
+            "loss_limit_usdt": fixed_loss_limit if fixed_loss_limit is not None else float(baseline["equity_usdt"]) * loss_pct / 100.0,
+            "loss_limit_pct": loss_pct if fixed_loss_limit is None else None,
+            "loss_limit_reached": False,
+            "samples": len(snapshots),
+            "measurement_basis": "BASELINE_STALE_NO_24H_RESULT",
+        }
     baseline_equity = float(baseline["equity_usdt"])
     change = equity - baseline_equity
     loss_limit = (
@@ -134,6 +152,11 @@ def format_daily_performance(report):
         return (
             "عملکرد ۲۴ ساعته قابل محاسبه نیست؛ خواندن موجودی Toobit ناموفق بوده است. "
             "تا رفع مشکل، اندازه موقعیت خودکار محاسبه نشود."
+        )
+    if report.get("status") == "BASELINE_STALE":
+        return (
+            "خط مبنای موجودی قدیمی است؛ تغییر سود/زیان ۲۴ ساعته محاسبه نمی‌شود. "
+            "پس از جمع‌شدن دادهٔ پیوسته، گزارش دوباره معتبر خواهد شد."
         )
     if report.get("status") != "READY":
         return (
