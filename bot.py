@@ -1238,6 +1238,17 @@ def get_toobit_contract_spec(symbol=TOOBIT_SYMBOL, force_refresh=False):
             return dict(cached["data"])
     exchange_info = fetch_exchange_info()
     spec = parse_contract_spec(exchange_info, symbol)
+    quantity_step = contract_quantity_step(spec)
+    logger.info(
+        "toobit_contract_spec_loaded symbol=%s multiplier=%s "
+        "min_contracts=%s max_contracts=%s quantity_step=%s tick_size=%s",
+        symbol,
+        str(spec.get("contract_multiplier")),
+        str(spec.get("min_contracts")),
+        str(spec.get("max_contracts")),
+        str(quantity_step),
+        str(spec.get("tick_size")),
+    )
     with TOOBIT_CONTRACT_SPEC_LOCK:
         TOOBIT_CONTRACT_SPEC_CACHE.update({
             "symbol": symbol,
@@ -4379,7 +4390,7 @@ def analyze_market():
         result["tp3"] = price - 4.5 * atr
 
     logger.info(
-        "analysis_complete direction=%s bias=%s market_context=%s "
+        "analysis_complete asset=%s symbol=%s direction=%s bias=%s market_context=%s "
         "long_score=%d short_score=%d volume_ok=%s "
         "vwap_position=%s vwap_distance_pct=%.3f "
         "oi_available=%s oi_change_base_pct=%s oi_interval_bias=%s "
@@ -4392,6 +4403,7 @@ def analyze_market():
         "long_dmi_5m_ok=%s long_dmi_15m_ok=%s "
         "short_dmi_5m_ok=%s short_dmi_15m_ok=%s "
         "long_confirmation=%s short_confirmation=%s",
+        TRADING_ASSET, TOOBIT_SYMBOL,
         direction, bias, market_context_code, long_score, short_score, volume_ok,
         result["vwap_position"], result["vwap_distance_pct"],
         oi_available, result.get("oi_change_base_pct"),
@@ -7049,8 +7061,14 @@ def main():
         ai_provider_name = "invalid"
         logger.warning("ai_provider_configuration_invalid; AI disabled until corrected")
     logger.info(
-        "bot_started build=%s news_refresh_seconds=%d ai_provider=%s ai_configured=%s",
+        "bot_started build=%s trading_asset=%s toobit_symbol=%s "
+        "openmarket_symbol=%s data_dir=%s news_refresh_seconds=%d "
+        "ai_provider=%s ai_configured=%s",
         BOT_BUILD,
+        TRADING_ASSET,
+        TOOBIT_SYMBOL,
+        OPENMARKET_SYMBOL,
+        DATA_DIR,
         NEWS_REFRESH_INTERVAL_SECONDS,
         ai_provider_name,
         is_ai_configured(),
