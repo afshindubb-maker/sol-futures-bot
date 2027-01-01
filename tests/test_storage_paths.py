@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from storage_paths import resolve_data_dir
+from storage_paths import resolve_data_dir, resolve_asset_data_dir
 
 
 class ResolveDataDirTests(unittest.TestCase):
