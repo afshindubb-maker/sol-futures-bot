@@ -4602,8 +4602,8 @@ def analyze_market():
                 contract_spec_data.get("min_contracts")
                 if isinstance(contract_spec_data, dict) else None
             ),
-            min_notional_usdt=(
-                contract_spec_data.get("min_notional_usdt")
+            max_contracts=(
+                contract_spec_data.get("max_contracts")
                 if isinstance(contract_spec_data, dict) else None
             ),
             taker_fee_rate=taker_fee_rate,
