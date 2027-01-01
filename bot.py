@@ -38,7 +38,11 @@ from telegram.ext import (
 from telegram.error import InvalidToken
 
 from market_intelligence import append_market_intelligence_csv, build_market_intelligence, evaluate_signal_confluence, format_market_intelligence, format_signal_confluence
-from shadow_experiments import (\n    build_shadow_experiment_report,\n    group_shadow_waves,\n    group_directional_confirmation_episodes,\n)
+from shadow_experiments import (
+    build_shadow_experiment_report,
+    group_shadow_waves,
+    group_directional_confirmation_episodes,
+)
 from telegram_report_utils import split_telegram_message
 from exit_research import classify_first_sl_tp1_touch
 from cross_market import format_bitcoin_context, summarize_bitcoin_context
