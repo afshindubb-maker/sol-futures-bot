@@ -94,6 +94,18 @@ def valid_intelligence(direction="LONG"):
 
 
 class SignalConfluenceTests(unittest.TestCase):
+    def test_primary_btc_is_not_counted_as_its_own_cross_market_confluence_vote(self):
+        intelligence = valid_intelligence("LONG")
+        intelligence["existing_context"]["btc_market_context"] = {
+            "status": "PRIMARY_ASSET",
+            "bias": "BULLISH",
+            "sol_alignment": "BTC_PRIMARY_ASSET",
+        }
+        result = evaluate_signal_confluence(intelligence, "LONG")
+        self.assertEqual(result["groups"]["BTC"]["status"], "UNKNOWN")
+        self.assertEqual(result["groups"]["BTC"]["score"], 0.0)
+        self.assertNotIn("BTC", result["supporting_groups"])
+
     def test_long_requires_and_accepts_aligned_ict_flow_and_other_groups(self):
         result = evaluate_signal_confluence(valid_intelligence("LONG"), "LONG")
         self.assertEqual(result["status"], "PASS")
