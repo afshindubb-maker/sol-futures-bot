@@ -316,7 +316,7 @@ class ShadowExperimentTests(unittest.TestCase):
 
             report = build_shadow_experiment_report(path)
         self.assertIn("خوشهٔ موجی: 5", report)
-        self.assertIn("عملکرد موج‌ها بر اساس علت رد موتور اصلی", report)
+        self.assertIn("عملکرد خوشه‌های موجی بر اساس علت رد موتور اصلی", report)
         self.assertIn("حجم تأیید نشده", report)
         self.assertIn("↳ لانگ", report)
         self.assertIn("نمایندهٔ تمام وضعیت‌های بازار نیست", report)
