@@ -895,7 +895,7 @@ def evaluate_signal_confluence(intelligence, direction, min_support_groups=2):
         btc_available = True
         btc_score = -1.0
         btc_evidence.append("BTC_CONFLICTS_WITH_SOL")
-    else:
+    elif btc_alignment != "BTC_PRIMARY_ASSET":
         btc_bias = btc.get("bias") if isinstance(btc, dict) else None
         if btc_bias in {"BULLISH", "BEARISH"}:
             btc_available = True
