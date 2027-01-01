@@ -25,8 +25,8 @@ class AIMarketSnapshotTests(unittest.TestCase):
         self.assertIn("جهت نهایی ربات", rendered)
         self.assertIn("جهت تکنیکال", rendered)
         self.assertIn("قفل روزانه: هدف سود ۲۴ ساعته محقق شده", rendered)
-        self.assertIn("تغییر موجودی کیف پول در ۲۴ ساعت: +۳۰.۵۰ USDT", rendered)
-        self.assertIn("هدف سنجش ۲۴ ساعته: ۳۰.۰۰ USDT", rendered)
+        self.assertIn("تغییر موجودی کیف پول در ۲۴ ساعت: +۳۰٫۵۰ USDT", rendered)
+        self.assertIn("هدف سنجش ۲۴ ساعته: ۳۰٫۰۰ USDT", rendered)
 
     def test_stale_equity_baseline_is_not_rendered_as_a_profit_or_loss_number(self):
         rendered = format_ai_market_snapshot({
