@@ -919,6 +919,62 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(complete.call_count, 1)
         self.assertEqual(item["title_fa"], "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد")
 
+    def test_cached_old_rejection_survives_dedup_and_is_retried_after_upgrade(self):
+        fresh = {
+            "id": "same-headline",
+            "title": "Coinbase confirms security incident",
+            "entity": "CRYPTO_MARKET",
+            "category": "SECURITY",
+            "severity": "HIGH",
+            "source_domain": "coindesk.com",
+            "source_name": "CoinDesk",
+            "source_trust": "PUBLISHER",
+            "published_ts": 1000,
+        }
+        cached = {
+            **fresh,
+            "title_fa_rejected": True,
+            "title_fa_rejected_version": bot.NEWS_HEADLINE_VALIDATION_VERSION - 1,
+            "title_fa_rejected_reason": "latin_fragments",
+        }
+        with patch("bot._news_domain_matches", return_value=False):
+            merged = bot._news_deduplicate([fresh, cached])
+
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(
+            merged[0]["title_fa_rejected_version"],
+            bot.NEWS_HEADLINE_VALIDATION_VERSION - 1,
+        )
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", return_value="کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد") as complete, \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            count = bot._translate_news_headlines(merged, max_items=1)
+
+        self.assertEqual(count, 1)
+        self.assertEqual(complete.call_count, 1)
+        self.assertEqual(merged[0]["title_fa"], "کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد")
+
+    def test_expired_provider_cooldown_allows_translation_retry(self):
+        item = {
+            "id": "expired-cooldown",
+            "title": "Coinbase confirms security incident",
+            "title_fa_rejected": True,
+            "title_fa_rejected_reason": "temporary_provider_failure",
+            "title_fa_retry_after_ts": time.time() - 1,
+            "title_fa_last_error": "TimeoutError",
+        }
+        with patch("bot.is_ai_configured", return_value=True), \
+             patch("bot.complete_ai_text", return_value="کوین‌بیس وقوع یک رخداد امنیتی را تأیید کرد") as complete, \
+             patch("bot._news_is_displayable", return_value=True), \
+             patch("bot._news_display_rank", return_value=1):
+            count = bot._translate_news_headlines([item], max_items=1)
+
+        self.assertEqual(count, 1)
+        self.assertEqual(complete.call_count, 1)
+        self.assertNotIn("title_fa_retry_after_ts", item)
+        self.assertNotIn("title_fa_last_error", item)
+
     def test_headline_rejected_by_previous_version_is_requeued_after_validator_upgrade(self):
         old_version = bot.NEWS_HEADLINE_VALIDATION_VERSION - 1
         item = {
