@@ -180,6 +180,31 @@ def format_ai_market_snapshot(context, asset_display="SOL"):
     if price is not None:
         lines.append(f"قیمت ثبت‌شده: {price} USDT")
 
+    daily_guard_status = analysis.get("daily_guard_status")
+    if daily_guard_status == "PROFIT_TARGET_REACHED":
+        lines.append("قفل روزانه: هدف سود ۲۴ ساعته محقق شده و ربات ورود جدید را متوقف کرده است.")
+    elif daily_guard_status == "LOSS_LIMIT_REACHED":
+        lines.append("قفل روزانه: حد زیان ۲۴ ساعته رد شده و ربات ورود جدید را متوقف کرده است.")
+
+    daily_performance = analysis.get("daily_performance")
+    if isinstance(daily_performance, dict):
+        daily_status = daily_performance.get("status")
+        if daily_status == "READY":
+            change = _number(daily_performance.get("change_24h_usdt"), 2)
+            target = _number(daily_performance.get("target_usdt"), 2)
+            if change is not None:
+                lines.append(f"تغییر موجودی کیف پول در ۲۴ ساعت: {change:+.2f} USDT")
+            if target is not None:
+                lines.append(f"هدف سنجش ۲۴ ساعته: {target:.2f} USDT")
+        elif daily_status == "BASELINE_STALE":
+            lines.append("سود/زیان ۲۴ ساعته: خط مبنای موجودی قدیمی است و عدد معتبر نداریم.")
+        elif daily_status == "COLLECTING_24H_BASELINE":
+            lines.append("سود/زیان ۲۴ ساعته: هنوز ۲۴ ساعت دادهٔ پیوسته جمع نشده است.")
+        elif daily_status == "NOT_CONFIGURED":
+            lines.append("مرکب‌سازی خودکار: دسترسی فقط‌خواندنی موجودی Toobit تنظیم نشده است.")
+        elif daily_status == "ERROR":
+            lines.append("سود/زیان ۲۴ ساعته: دریافت موجودی ناموفق بوده و محاسبه معتبر نیست.")
+
     for key, label in (
         ("final_direction", "جهت نهایی ربات"),
         ("technical_direction", "جهت تکنیکال"),
