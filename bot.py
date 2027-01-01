@@ -59,7 +59,7 @@ from order_safety import (
     format_stop_loss_coverage,
     parse_contract_spec,
 )
-from storage_paths import resolve_data_dir
+from storage_paths import resolve_data_dir, resolve_asset_data_dir
 from asset_config import get_asset_config
 from ai_provider import (
     complete_text as complete_ai_text,
@@ -280,12 +280,10 @@ MIN_ADX_15M_FOR_ENTRY = 18.0
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Keep source code in BASE_DIR; route every persistent data file to DATA_DIR.
 # Without BOT_DATA_DIR, behavior remains backward-compatible for local runs.
-DATA_ROOT_DIR = resolve_data_dir(BASE_DIR, os.getenv("BOT_DATA_DIR"))
-_ASSET_DATA_SUBDIR = TRADING_ASSET_CONFIG.get("data_subdirectory")
-DATA_DIR = (
-    resolve_data_dir(os.path.join(DATA_ROOT_DIR, _ASSET_DATA_SUBDIR), None)
-    if _ASSET_DATA_SUBDIR
-    else DATA_ROOT_DIR
+DATA_DIR = resolve_asset_data_dir(
+    BASE_DIR,
+    os.getenv("BOT_DATA_DIR"),
+    TRADING_ASSET_CONFIG,
 )
 logger.info(
     "persistent_data_directory=%s trading_asset=%s",
