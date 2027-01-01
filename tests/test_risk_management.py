@@ -167,5 +167,74 @@ class RiskManagementTests(unittest.TestCase):
         self.assertEqual(plan["sizing_status"], "BELOW_MINIMUM_CONTRACT")
         self.assertFalse(plan["execution_enabled"])
 
+
+
+    def test_zero_live_available_margin_does_not_fall_back_to_wallet_equity(self):
+        plan = recommend_leverage(
+            direction="LONG", price=100, atr=1,
+            long_score=5, short_score=0, adx_5m=35, adx_15m=32,
+            btc_context={}, risk_limits=self.limits,
+            target_asset="BTC",
+            equity_usdt=100,
+            available_margin_usdt=0,
+            equity_source="TOOBIT_READ_ONLY_FUTURES_BALANCE",
+            contract_multiplier=0.0001,
+            contract_quantity_step=1,
+            min_contracts=1,
+            max_contracts=1000000,
+        )
+        self.assertEqual(plan["sizing_status"], "NO_AVAILABLE_MARGIN")
+        self.assertIsNone(plan["position_notional_usdt"])
+
+    def test_live_available_margin_is_capped_by_realized_wallet_balance(self):
+        plan = recommend_leverage(
+            direction="LONG", price=100, atr=1,
+            long_score=5, short_score=0, adx_5m=35, adx_15m=32,
+            btc_context={}, risk_limits=self.limits,
+            target_asset="BTC",
+            equity_usdt=80,
+            available_margin_usdt=800,
+            equity_source="TOOBIT_READ_ONLY_FUTURES_BALANCE",
+            risk_budget_pct=0.5,
+            max_margin_usage_pct=50,
+            contract_multiplier=0.0001,
+            contract_quantity_step=1,
+            min_contracts=1,
+            max_contracts=1000000,
+        )
+        self.assertEqual(plan["max_margin_budget_usdt"], 40.0)
+        self.assertLessEqual(plan["initial_margin_estimate_usdt"], 40.0)
+
+    def test_exchange_maximum_contract_quantity_caps_recommendation(self):
+        plan = recommend_leverage(
+            direction="LONG", price=100, atr=0.01,
+            long_score=5, short_score=0, adx_5m=35, adx_15m=32,
+            btc_context={}, risk_limits=self.limits,
+            target_asset="BTC",
+            equity_usdt=1_000_000,
+            available_margin_usdt=1_000_000,
+            risk_budget_pct=0.5,
+            max_margin_usage_pct=50,
+            contract_multiplier=0.1,
+            contract_quantity_step=1,
+            min_contracts=1,
+            max_contracts=5,
+        )
+        self.assertEqual(plan["contract_quantity"], 5)
+        self.assertTrue(plan["exchange_quantity_limit_applied"])
+        self.assertAlmostEqual(plan["position_quantity_base"], 0.5)
+
+    def test_missing_contract_spec_does_not_guess_base_quantity(self):
+        plan = recommend_leverage(
+            direction="LONG", price=100, atr=1,
+            long_score=5, short_score=0, adx_5m=35, adx_15m=32,
+            btc_context={}, risk_limits=self.limits,
+            target_asset="BTC", equity_usdt=80,
+            available_margin_usdt=80,
+        )
+        self.assertEqual(plan["sizing_status"], "CONTRACT_SPEC_UNAVAILABLE")
+        self.assertIsNone(plan["contract_quantity"])
+        self.assertIsNone(plan["position_quantity_base"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
