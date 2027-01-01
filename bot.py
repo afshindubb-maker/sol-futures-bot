@@ -279,6 +279,7 @@ TOOBIT_CONTRACT_SPEC_CACHE = {"symbol": None, "timestamp": 0.0, "data": None}
 TOOBIT_CONTRACT_SPEC_LOCK = threading.Lock()
 TOOBIT_EQUITY_CACHE = {"timestamp": 0.0, "data": None}
 TOOBIT_EQUITY_LOCK = threading.Lock()
+TOOBIT_EQUITY_FETCH_LOCK = threading.Lock()
 
 # ADX thresholds are separate so they can be tuned independently later.
 # Entry requires sufficient trend strength on BOTH the 5m and 15m charts.
@@ -1276,60 +1277,61 @@ def get_toobit_equity_snapshot(force_refresh=False):
             "source": "NO_READ_ONLY_ACCOUNT_API",
             "daily_performance": {"status": "NOT_CONFIGURED"},
         }
-    now = time.time()
-    with TOOBIT_EQUITY_LOCK:
-        cached = TOOBIT_EQUITY_CACHE
-        if (
-            not force_refresh
-            and cached.get("data") is not None
-            and now - cached.get("timestamp", 0.0) < 60
-        ):
-            return dict(cached["data"])
-    try:
-        snapshot = parse_usdt_futures_equity(fetch_futures_balance())
+    with TOOBIT_EQUITY_FETCH_LOCK:
+        now = time.time()
+        with TOOBIT_EQUITY_LOCK:
+            cached = TOOBIT_EQUITY_CACHE
+            if (
+                not force_refresh
+                and cached.get("data") is not None
+                and now - cached.get("timestamp", 0.0) < 60
+            ):
+                return dict(cached["data"])
         try:
-            target_usdt = float(os.getenv("TRADING_DAILY_PROFIT_TARGET_USDT", "30"))
-        except (TypeError, ValueError):
-            target_usdt = 30.0
-        try:
-            raw_loss_limit = os.getenv("TRADING_DAILY_LOSS_LIMIT_USDT", "").strip()
-            loss_limit_usdt = float(raw_loss_limit) if raw_loss_limit else None
-        except (TypeError, ValueError):
-            loss_limit_usdt = None
-        try:
-            loss_limit_pct = float(os.getenv("TRADING_DAILY_LOSS_LIMIT_PCT", "2"))
-        except (TypeError, ValueError):
-            loss_limit_pct = 2.0
-        snapshot["daily_performance"] = record_equity_snapshot(
-            EQUITY_HISTORY_FILE,
+            snapshot = parse_usdt_futures_equity(fetch_futures_balance())
+            try:
+                target_usdt = float(os.getenv("TRADING_DAILY_PROFIT_TARGET_USDT", "30"))
+            except (TypeError, ValueError):
+                target_usdt = 30.0
+            try:
+                raw_loss_limit = os.getenv("TRADING_DAILY_LOSS_LIMIT_USDT", "").strip()
+                loss_limit_usdt = float(raw_loss_limit) if raw_loss_limit else None
+            except (TypeError, ValueError):
+                loss_limit_usdt = None
+            try:
+                loss_limit_pct = float(os.getenv("TRADING_DAILY_LOSS_LIMIT_PCT", "2"))
+            except (TypeError, ValueError):
+                loss_limit_pct = 2.0
+            snapshot["daily_performance"] = record_equity_snapshot(
+                EQUITY_HISTORY_FILE,
+                snapshot["equity_usdt"],
+                target_usdt=target_usdt,
+                loss_limit_usdt=loss_limit_usdt,
+                loss_limit_pct=loss_limit_pct,
+            )
+        except Exception as error:
+            logger.warning(
+                "toobit_equity_unavailable error_type=%s",
+                type(error).__name__,
+            )
+            return {
+                "status": "ERROR",
+                "source": "TOOBIT_READ_ONLY_FUTURES_BALANCE",
+                "error_type": type(error).__name__,
+                "daily_performance": {"status": "ERROR"},
+            }
+        with TOOBIT_EQUITY_LOCK:
+            TOOBIT_EQUITY_CACHE.update({
+                "timestamp": now,
+                "data": dict(snapshot),
+            })
+        logger.info(
+            "toobit_equity_refreshed source=%s equity_usdt=%.4f available_margin_usdt=%s",
+            snapshot.get("source"),
             snapshot["equity_usdt"],
-            target_usdt=target_usdt,
-            loss_limit_usdt=loss_limit_usdt,
-            loss_limit_pct=loss_limit_pct,
+            snapshot.get("available_margin_usdt"),
         )
-    except Exception as error:
-        logger.warning(
-            "toobit_equity_unavailable error_type=%s",
-            type(error).__name__,
-        )
-        return {
-            "status": "ERROR",
-            "source": "TOOBIT_READ_ONLY_FUTURES_BALANCE",
-            "error_type": type(error).__name__,
-            "daily_performance": {"status": "ERROR"},
-        }
-    with TOOBIT_EQUITY_LOCK:
-        TOOBIT_EQUITY_CACHE.update({
-            "timestamp": now,
-            "data": dict(snapshot),
-        })
-    logger.info(
-        "toobit_equity_refreshed source=%s equity_usdt=%.4f available_margin_usdt=%s",
-        snapshot.get("source"),
-        snapshot["equity_usdt"],
-        snapshot.get("available_margin_usdt"),
-    )
-    return dict(snapshot)
+        return dict(snapshot)
 
 
 def get_toobit_risk_limits(symbol=TOOBIT_SYMBOL):
