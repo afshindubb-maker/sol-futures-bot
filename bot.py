@@ -767,7 +767,7 @@ def format_immediate_market_watch_message(data, status):
     }
     if status == "MIXED_OR_UNCONFIRMED":
         return (
-            "🟠 تغییر وضعیت پایش SOL\n"
+            f"🟠 تغییر وضعیت پایش {ASSET_DISPLAY}\n"
             "بازار وارد وضعیت ترکیبی شده و جهت غالب هم‌سو دیگر تأیید نیست.\n"
             "فعلاً جهت قابل اتکایی برای ورود وجود ندارد."
         )
@@ -866,7 +866,7 @@ def format_no_trade_market_status_message(data):
     context_detail = str(data.get("market_context_detail") or "").strip()
 
     lines = [
-        "📡 گزارش دوره‌ای وضعیت بازار SOL",
+        f"📡 گزارش دوره‌ای وضعیت بازار {ASSET_DISPLAY}",
         "وضعیت ورود: فعلاً سیگنال ورود صادر نشده است.",
         f"قیمت مرجع: {price}",
         (
@@ -3914,10 +3914,10 @@ async def news_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 message = await asyncio.to_thread(_generate_ai_news_report, news_context)
             except Exception:
                 logger.exception("news_ai_digest_failed_using_rss_fallback")
-                message = format_news_report(news_context, max_items=5)
+                message = format_news_report(news_context, max_items=5, asset_display=ASSET_DISPLAY)
                 message += "\n\n⚠️ تحلیل هوشمند این نوبت در دسترس نبود؛ بولتن بر اساس داده‌های RSS نمایش داده شد."
         else:
-            message = format_news_report(news_context, max_items=5)
+            message = format_news_report(news_context, max_items=5, asset_display=ASSET_DISPLAY)
         await _reply_in_chunks(update.message, message, reply_markup=MAIN_MENU)
     except Exception:
         logger.exception("news_command_failed")
@@ -5120,17 +5120,17 @@ def _ai_status_line():
 def _generate_ai_news_report(news_context):
     items = select_news_items(news_context, max_items=5)
     if not items:
-        return format_news_report(news_context)
+        return format_news_report(news_context, asset_display=ASSET_DISPLAY)
 
     config = get_provider_config()
     if not config["api_key"]:
-        return format_news_report(news_context)
+        return format_news_report(news_context, asset_display=ASSET_DISPLAY)
 
     instructions = (
-        "تو تحلیلگر محتاط اخبار بازار رمزارز و سولانا هستی. فقط بر پایه تیترها و گزیده‌های RSS ورودی برداشت احتمالی ارائه کن؛ "
+        f"تو تحلیلگر محتاط اخبار بازار رمزارز و {ASSET_NAME_FA} هستی. فقط بر پایه تیترها و گزیده‌های RSS ورودی برداشت احتمالی ارائه کن؛ "
         "متن کامل مقاله‌ها در دسترس نیست و هیچ ادعای ناشر را واقعیت مستقل یا تأییدشده معرفی نکن. "
         "خروجی فقط شامل دو یا سه بند کوتاه و پیوسته به فارسی روان باشد؛ جدول، فهرست، تیتر انگلیسی، قالب JSON، کد یا لینک ننویس. "
-        "فقط اثر احتمالی غیرمستقیم بر جو بازار و میزان ارتباط یا نبود ارتباط مستقیم با SOL را توضیح بده. "
+        f"اثر احتمالی خبرها و میزان ارتباط مستقیم یا غیرمستقیم آن‌ها با {ASSET_DISPLAY} را توضیح بده. "
         "هیچ عدد، درصد، قیمت، تاریخ، تعداد منبع، نام ناشر، نام شرکت، تیتر خبر، برچسب جهت‌گیری یا وضعیت اعتبار را تکرار نکن؛ "
         "این اطلاعات از داده‌های خود ربات و جداگانه نمایش داده می‌شوند. "
         "از نام‌ها و واژه‌های لاتین استفاده نکن؛ فقط نمادهای دارایی SOL، BTC، ETH، BNB، XRP، USDT و USDC مجازند. "
@@ -5234,7 +5234,7 @@ def _generate_ai_news_report(news_context):
     )
     # Render all objective facts, source labels, verification state, timestamps,
     # and source links deterministically. AI contributes only a cautious narrative.
-    factual_report = format_news_report(news_context, max_items=5)
+    factual_report = format_news_report(news_context, max_items=5, asset_display=ASSET_DISPLAY)
     return (
         factual_report
         + "\n\n🧠 برداشت تحلیلی هوشمند:\n"
@@ -5381,8 +5381,8 @@ async def configure_telegram_menu(application: Application):
         BotCommand("preflight", "پیش‌نمایش سفارش؛ بدون ارسال واقعی"),
         BotCommand("news", "اخبار مهم بازار در ۷۲ ساعت اخیر"),
         BotCommand("start", "شروع و نمایش منو"),
-        BotCommand("price", "قیمت لحظه‌ای SOL"),
-        BotCommand("analyze", "تحلیل بازار SOL"),
+        BotCommand("price", f"قیمت لحظه‌ای {ASSET_DISPLAY}"),
+        BotCommand("analyze", f"تحلیل بازار {ASSET_DISPLAY}"),
         BotCommand("history", "پنج تحلیل آخر"),
         BotCommand("shadow_summary", "گزارش Shadow Testing"),
         BotCommand("shadow_lab", "مقایسه آزمایشی فیلترهای Shadow"),
@@ -5534,7 +5534,7 @@ async def paper_preflight_command(update: Update, context: ContextTypes.DEFAULT_
         return
 
     waiting = await update.message.reply_text(
-        "🧪 در حال تحلیل تازه SOL و بررسی موجودی، موقعیت‌ها، سفارش‌ها و مشخصات قرارداد ..."
+        f"🧪 در حال تحلیل تازه {ASSET_DISPLAY} و بررسی موجودی، موقعیت‌ها، سفارش‌ها و مشخصات قرارداد ..."
     )
     try:
         analysis, account_snapshot, exchange_info = await asyncio.gather(
@@ -5840,7 +5840,7 @@ async def history(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("تاریخچه خالی است.")
             return
 
-        message = "📚 پنج تحلیل آخر SOL\n━━━━━━━━━━━━━━\n"
+        message = f"📚 پنج تحلیل آخر {ASSET_DISPLAY}\n━━━━━━━━━━━━━━\n"
         for row in rows[-5:][::-1]:
             direction = row.get("direction", "")
             bias = row.get("bias", "")
@@ -6008,7 +6008,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     index = confluence.get("confluence_index")
                     index_text = f"{index:.1f}/100" if isinstance(index, (int, float)) else "ناموجود"
                     message = (
-                        "🟡 پیش‌هشدار جهت‌دار SOL با هم‌گرایی کامل\n"
+                        f"🟡 پیش‌هشدار جهت‌دار {ASSET_DISPLAY} با هم‌گرایی کامل\n"
                         f"جهت پایش: {side}\n"
                         f"امتیاز: لانگ {data['long']}/5 | شورت {data['short']}/5\n"
                         f"هم‌گرایی مستقل: {index_text}\n"
@@ -6042,7 +6042,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     index_text = f"{index:.1f}/100" if isinstance(index, (int, float)) else "ناموجود"
                     reasons = confluence.get("reasons", [])
                     message = (
-                        "🧩 فیلتر هم‌گرایی چندلایه SOL\n"
+                        f"🧩 فیلتر هم‌گرایی چندلایه {ASSET_DISPLAY}\n"
                         f"جهت پایه: {side}\n"
                         f"شاخص هم‌گرایی: {index_text}\n"
                         "تأیید ICT/SMC، نقدینگی، ساختار، حجم و Order Flow هنوز کافی نیست.\n"
@@ -6122,7 +6122,7 @@ async def diagnostics_csv(update: Update, context: ContextTypes.DEFAULT_TYPE):
             document=DIAGNOSTICS_FILE,
             filename="analysis_diagnostics.csv",
             caption=(
-                "📊 گزارش تشخیصی تحلیل‌های SOL\n"
+                f"📊 گزارش تشخیصی تحلیل‌های {ASSET_DISPLAY}\n"
                 "هر ردیف، یک اجرای تحلیل و وضعیت فیلترهای آن است."
             ),
         )
@@ -6329,7 +6329,7 @@ def build_diagnostics_summary(path=DIAGNOSTICS_FILE):
     )
 
     lines = [
-        "📊 خلاصه گزارش تشخیصی SOL",
+        f"📊 خلاصه گزارش تشخیصی {ASSET_DISPLAY}",
         "━━━━━━━━━━━━━━",
         f"ردیف‌های ثبت‌شده: {len(rows)}",
         f"بازه‌های مستقل ۵ دقیقه‌ای: {sample_count}",
@@ -6507,7 +6507,7 @@ def build_shadow_summary(path=SHADOW_FILE):
         row.get("entry_gate_blocker") or "نامشخص" for row in anchors
     )
     lines = [
-        "🧪 گزارش پیشرفته Shadow Testing فیوچرز SOL",
+        f"🧪 گزارش پیشرفته Shadow Testing فیوچرز {ASSET_DISPLAY}",
         "━━━━━━━━━━━━━━",
         f"نامزدهای خام ثبت‌شده: {len(rows)}",
         f"موج‌های مستقل: {len(anchors)} | لانگ: {len(long_waves)} | شورت: {len(short_waves)}",
