@@ -46,6 +46,8 @@ from risk_management import format_leverage_plan, parse_risk_limits, recommend_l
 from toobit_account import (
     ToobitAccountError,
     fetch_account_snapshot,
+    fetch_futures_balance,
+    parse_usdt_futures_equity,
     fetch_exchange_info,
     fetch_trigger_execution_details,
     format_account_snapshot,
@@ -58,6 +60,7 @@ from order_safety import (
     format_paper_order_plan,
     format_stop_loss_coverage,
     parse_contract_spec,
+    contract_quantity_step,
 )
 from storage_paths import resolve_data_dir, resolve_asset_data_dir
 from asset_config import get_asset_config
@@ -271,6 +274,10 @@ OPENMARKET_INTERVAL_SECONDS = 300
 # Exchange risk tiers are public data; cache briefly to avoid adding latency.
 TOOBIT_RISK_LIMITS_CACHE = {"symbol": None, "timestamp": 0.0, "data": None}
 TOOBIT_RISK_LIMITS_LOCK = threading.Lock()
+TOOBIT_CONTRACT_SPEC_CACHE = {"symbol": None, "timestamp": 0.0, "data": None}
+TOOBIT_CONTRACT_SPEC_LOCK = threading.Lock()
+TOOBIT_EQUITY_CACHE = {"timestamp": 0.0, "data": None}
+TOOBIT_EQUITY_LOCK = threading.Lock()
 
 # ADX thresholds are separate so they can be tuned independently later.
 # Entry requires sufficient trend strength on BOTH the 5m and 15m charts.
@@ -1212,6 +1219,71 @@ def get_market_price(symbol=TOOBIT_SYMBOL, timeout=15, max_attempts=3):
     if not math.isfinite(price) or price <= 0:
         raise ValueError("قیمت دریافتی نامعتبر است")
     return price
+
+
+def get_toobit_contract_spec(symbol=TOOBIT_SYMBOL, force_refresh=False):
+    """Fetch and cache live contract quantity/price precision metadata."""
+    now = time.time()
+    with TOOBIT_CONTRACT_SPEC_LOCK:
+        cached = TOOBIT_CONTRACT_SPEC_CACHE
+        if (
+            not force_refresh
+            and cached.get("symbol") == symbol
+            and cached.get("data") is not None
+            and now - cached.get("timestamp", 0.0) < 3600
+        ):
+            return dict(cached["data"])
+    exchange_info = fetch_exchange_info()
+    spec = parse_contract_spec(exchange_info, symbol)
+    with TOOBIT_CONTRACT_SPEC_LOCK:
+        TOOBIT_CONTRACT_SPEC_CACHE.update({
+            "symbol": symbol,
+            "timestamp": now,
+            "data": dict(spec),
+        })
+    return dict(spec)
+
+
+def get_toobit_equity_snapshot(force_refresh=False):
+    """Read the realized USDT wallet balance; never submits or changes orders."""
+    if not (
+        os.getenv("TOOBIT_API_KEY", "").strip()
+        and os.getenv("TOOBIT_API_SECRET", "").strip()
+    ):
+        return {"status": "NOT_CONFIGURED", "source": "NO_READ_ONLY_ACCOUNT_API"}
+    now = time.time()
+    with TOOBIT_EQUITY_LOCK:
+        cached = TOOBIT_EQUITY_CACHE
+        if (
+            not force_refresh
+            and cached.get("data") is not None
+            and now - cached.get("timestamp", 0.0) < 60
+        ):
+            return dict(cached["data"])
+    try:
+        snapshot = parse_usdt_futures_equity(fetch_futures_balance())
+    except Exception as error:
+        logger.warning(
+            "toobit_equity_unavailable error_type=%s",
+            type(error).__name__,
+        )
+        return {
+            "status": "ERROR",
+            "source": "TOOBIT_READ_ONLY_FUTURES_BALANCE",
+            "error_type": type(error).__name__,
+        }
+    with TOOBIT_EQUITY_LOCK:
+        TOOBIT_EQUITY_CACHE.update({
+            "timestamp": now,
+            "data": dict(snapshot),
+        })
+    logger.info(
+        "toobit_equity_refreshed source=%s equity_usdt=%.4f available_margin_usdt=%s",
+        snapshot.get("source"),
+        snapshot["equity_usdt"],
+        snapshot.get("available_margin_usdt"),
+    )
+    return dict(snapshot)
 
 
 def get_toobit_risk_limits(symbol=TOOBIT_SYMBOL):
