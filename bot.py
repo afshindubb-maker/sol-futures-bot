@@ -5072,15 +5072,22 @@ def _call_openai_assistant(chat_id, user_text):
             raise
     except RuntimeError as error:
         if (
-            str(error) == "AI_STREAM_TOTAL_TIMEOUT"
+            str(error) in {
+                "AI_STREAM_TOTAL_TIMEOUT",
+                "AI_OUTPUT_TRUNCATED",
+                "AI_STREAM_INCOMPLETE",
+                "AI_EMPTY_RESPONSE",
+                "AI_HTTP_504_upstream_timeout",
+            }
             and bot_related
             and _is_market_snapshot_question(user_text)
             and isinstance(context_snapshot, dict)
         ):
             answer = format_ai_market_snapshot(context_snapshot, ASSET_DISPLAY)
             logger.info(
-                "ai_local_market_summary chat_id=%s source=latest_analysis reason=stream_total_timeout",
+                "ai_local_market_summary chat_id=%s source=latest_analysis reason=%s",
                 chat_id,
+                str(error),
             )
         else:
             raise
