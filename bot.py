@@ -785,7 +785,7 @@ def format_immediate_market_watch_message(data, status):
 
     context_detail = str(data.get("market_context_detail") or "").strip()
     lines = [
-        "👀 هشدار فوری پایش SOL",
+        f"👀 هشدار فوری پایش {ASSET_DISPLAY}",
         heading,
         explanation,
         (
@@ -1450,7 +1450,8 @@ def get_toobit_daily_vwap(current_price=None):
         "current_price": current_price,
         "distance_pct": distance_pct,
         "position": position,
-        "base_volume_sol": total_base_volume,
+        "base_volume_base": total_base_volume,
+        "base_volume_sol": total_base_volume,  # legacy compatibility alias
         "quote_volume_usdt": total_quote_volume,
         "candles_received": len(records),
         "start_timestamp": session_start_ms // 1000,
@@ -1460,7 +1461,7 @@ def get_toobit_daily_vwap(current_price=None):
 
 async def toobit_vwap_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "در حال محاسبه VWAP روزانه SOL از Toobit ..."
+        f"در حال محاسبه VWAP روزانه {ASSET_DISPLAY} از Toobit ..."
     )
     try:
         data = await asyncio.to_thread(get_toobit_daily_vwap)
@@ -1491,7 +1492,7 @@ async def toobit_vwap_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"فاصله از VWAP: {data['distance_pct']:+.3f}%\n"
             f"موقعیت قیمت: {position_labels[data['position']]}\n"
             "━━━━━━━━━━━━━━\n"
-            f"حجم تجمعی SOL: {data['base_volume_sol']:,.2f}\n"
+            f"حجم تجمعی {ASSET_DISPLAY}: {data['base_volume_base']:,.8f}\n"
             f"حجم تجمعی USDT: ${data['quote_volume_usdt']:,.2f}\n"
             f"تعداد کندل‌ها: {data['candles_received']}\n"
             "━━━━━━━━━━━━━━\n"
@@ -1982,11 +1983,11 @@ async def openmarket_oi_test(update: Update, context: ContextTypes.DEFAULT_TYPE)
             f"تغییر: ${data['change_oi_usd']:+,.2f}\n"
             f"درصد تغییر: {data['change_oi_usd_pct']:+.3f}%\n"
             "━━━━━━━━━━━━━━\n"
-            "📊 Open Interest خام\n"
-            f"ابتدا: {data['start_oi_sol']:,.4f} SOL\n"
-            f"پایان: {data['end_oi_sol']:,.4f} SOL\n"
-            f"تغییر: {data['change_oi_sol']:+,.4f} SOL\n"
-            f"درصد تغییر: {data['change_oi_sol_pct']:+.3f}%\n"
+            f"📊 Open Interest خام {ASSET_DISPLAY}\n"
+            f"ابتدا: {data['start_oi_base']:,.8f} {ASSET_DISPLAY}\n"
+            f"پایان: {data['end_oi_base']:,.8f} {ASSET_DISPLAY}\n"
+            f"تغییر: {data['change_oi_base']:+,.8f} {ASSET_DISPLAY}\n"
+            f"درصد تغییر: {data['change_oi_base_pct']:+.3f}%\n"
             "━━━━━━━━━━━━━━\n"
             f"جهت تغییر: {direction_labels[data['change_direction']]}\n"
             f"وضعیت بازه‌ها: {bias_labels[data['interval_bias']]}\n"
@@ -5959,7 +5960,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     message = format_no_trade_market_status_message(data)
                 elif status == "WAIT_NEWS":
                     message = (
-                        "⛔ هشدار فیلتر اخبار SOL\n"
+                        f"⛔ هشدار فیلتر اخبار {ASSET_DISPLAY}\n"
                         f"تمایل تکنیکال: {data.get('technical_direction', data.get('bias', 'نامشخص'))}\n"
                         f"تمایل خبری: {data.get('news_bias', 'نامشخص')}\n"
                         f"دلیل: {data.get('news_block_reason', 'بررسی خبر تازه کامل نیست')}\n"
@@ -5968,28 +5969,28 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                     )
                 elif status == "WAIT_LONG":
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         "تمایل بازار: لانگ\n"
                         "⏳ منتظر تأیید حجم هستیم.\n"
                         "فعلاً ورود نکن."
                     )
                 elif status == "WAIT_SHORT":
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         "تمایل بازار: شورت\n"
                         "⏳ منتظر تأیید حجم هستیم.\n"
                         "فعلاً ورود نکن."
                     )
                 elif status == "WAIT_VWAP_LONG":
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         "تمایل بازار: لانگ\n"
                         "⏳ قیمت هنوز بالاتر از VWAP روزانه تثبیت نشده است.\n"
                         "فعلاً سیگنال ورود صادر نشده."
                     )
                 elif status == "WAIT_VWAP_SHORT":
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         "تمایل بازار: شورت\n"
                         "⏳ قیمت هنوز پایین‌تر از VWAP روزانه تثبیت نشده است.\n"
                         "فعلاً سیگنال ورود صادر نشده."
@@ -5997,7 +5998,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                 elif status in ("WAIT_CONFIRMATION_LONG", "WAIT_CONFIRMATION_SHORT"):
                     side = "لانگ" if status.endswith("LONG") else "شورت"
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         f"تمایل بازار: {side}\n"
                         "⏳ تأیید هم‌زمان OI و CVD هنوز کامل نیست.\n"
                         "فعلاً ورود نکن."
@@ -6021,7 +6022,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                 elif status in ("WAIT_ADX_LONG", "WAIT_ADX_SHORT"):
                     side = "لانگ" if status.endswith("LONG") else "شورت"
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         f"تمایل بازار: {side}\n"
                         "⏳ قدرت روند باید در هر دو تایم‌فریم 5m و 15m کافی باشد.\n"
                         f"حداقل ADX: 5m={MIN_ADX_5M_FOR_ENTRY:.0f} و 15m={MIN_ADX_15M_FOR_ENTRY:.0f}.\n"
@@ -6030,7 +6031,7 @@ async def automatic_check(context: ContextTypes.DEFAULT_TYPE):
                 elif status in ("WAIT_DMI_LONG", "WAIT_DMI_SHORT"):
                     side = "لانگ" if status.endswith("LONG") else "شورت"
                     message = (
-                        "👀 هشدار پایش خودکار SOL\n"
+                        f"👀 هشدار پایش خودکار {ASSET_DISPLAY}\n"
                         f"تمایل بازار: {side}\n"
                         "⏳ جهت DMI در هر دو تایم‌فریم 5m و 15m باید همسو باشد.\n"
                         "فعلاً ورود نکن."
