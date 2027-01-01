@@ -111,6 +111,16 @@ def format_daily_performance(report):
     """Return a cautious Persian rolling-24h wallet-balance status."""
     if not isinstance(report, dict):
         return "عملکرد ۲۴ ساعته: داده در دسترس نیست."
+    if report.get("status") == "NOT_CONFIGURED":
+        return (
+            "عملکرد و مرکب‌شدن خودکار سرمایه فعال نیست؛ "
+            "دسترسی فقط‌خواندنی موجودی USDT در تنظیمات سرویس پیکربندی نشده است."
+        )
+    if report.get("status") == "ERROR":
+        return (
+            "عملکرد ۲۴ ساعته قابل محاسبه نیست؛ خواندن موجودی Toobit ناموفق بوده است. "
+            "تا رفع مشکل، اندازه موقعیت خودکار محاسبه نشود."
+        )
     if report.get("status") != "READY":
         return (
             "عملکرد ۲۴ ساعته: در حال جمع‌آوری خط مبنا؛ "
