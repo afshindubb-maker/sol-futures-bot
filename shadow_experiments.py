@@ -125,7 +125,7 @@ def group_directional_confirmation_episodes(rows, max_gap_seconds=5 * 60):
 
     OI is deliberately excluded: these are directional DMI+CVD pressure
     episodes, not the full OI+CVD entry confirmation. A false or unavailable
-    directional check or a missing 5-minute sample closes that direction's current episode. Opposite-side
+    check, or a missing 5-minute sample, closes the episode. Opposite-side
     candidates use an independent timeline and cannot split it.
     """
     try:
