@@ -5062,7 +5062,28 @@ def _call_openai_assistant(chat_id, user_text):
             int((time.monotonic() - request_started) * 1000),
             request_timeout,
         )
-        raise
+        if bot_related and _is_market_snapshot_question(user_text) and isinstance(context_snapshot, dict):
+            answer = format_ai_market_snapshot(context_snapshot, ASSET_DISPLAY)
+            logger.info(
+                "ai_local_market_summary chat_id=%s source=latest_analysis reason=request_timeout",
+                chat_id,
+            )
+        else:
+            raise
+    except RuntimeError as error:
+        if (
+            str(error) == "AI_STREAM_TOTAL_TIMEOUT"
+            and bot_related
+            and _is_market_snapshot_question(user_text)
+            and isinstance(context_snapshot, dict)
+        ):
+            answer = format_ai_market_snapshot(context_snapshot, ASSET_DISPLAY)
+            logger.info(
+                "ai_local_market_summary chat_id=%s source=latest_analysis reason=stream_total_timeout",
+                chat_id,
+            )
+        else:
+            raise
     except requests.RequestException:
         logger.warning(
             "ai_request_transport_failed chat_id=%s elapsed_ms=%d error_type=%s",
