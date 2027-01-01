@@ -4567,6 +4567,18 @@ def analyze_market():
         result["daily_performance"] = equity_snapshot.get(
             "daily_performance", {"status": equity_snapshot.get("status")}
         )
+        daily_guard = result["daily_performance"]
+        if isinstance(daily_guard, dict) and daily_guard.get("status") == "READY":
+            if daily_guard.get("target_reached"):
+                result["technical_direction_before_daily_guard"] = result.get("direction")
+                result["daily_guard_status"] = "PROFIT_TARGET_REACHED"
+                result["direction"] = "NO TRADE"
+                logger.info("daily_performance_guard reason=PROFIT_TARGET_REACHED change_24h_usdt=%.4f", daily_guard.get("change_24h_usdt", 0.0))
+            elif daily_guard.get("loss_limit_reached"):
+                result["technical_direction_before_daily_guard"] = result.get("direction")
+                result["daily_guard_status"] = "LOSS_LIMIT_REACHED"
+                result["direction"] = "NO TRADE"
+                logger.warning("daily_performance_guard reason=LOSS_LIMIT_REACHED change_24h_usdt=%.4f", daily_guard.get("change_24h_usdt", 0.0))
 
         result["leverage_plan"] = recommend_leverage(
             direction=result.get("direction"),
