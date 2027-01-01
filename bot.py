@@ -2151,7 +2151,7 @@ def _fetch_openmarket_cvd(raw_symbol=OPENMARKET_SYMBOL):
     buy_times = set(volumes["BUY"])
     sell_times = set(volumes["SELL"])
 
-    # For highly liquid SOL, require both sides to have all twelve buckets.
+    # Require both aggressor sides to have all twelve 5-minute buckets.
     if buy_times != expected_set or sell_times != expected_set:
         raise ValueError(
             "داده خرید و فروش کامل نیست؛ "
@@ -4031,7 +4031,7 @@ def apply_daily_performance_guard(analysis):
 
 
 def analyze_market():
-    """Analyze SOL and add Bitcoin context without changing existing SOL entry gates."""
+    """Analyze the configured primary futures asset and its market context."""
     with ThreadPoolExecutor(max_workers=16) as executor:
         candle_futures = {
             "5m": executor.submit(get_candles, "5m"),
@@ -4068,8 +4068,8 @@ def analyze_market():
         }
         vwap_data = vwap_future.result()
 
-        # BTC is an additional reference market. Its failure is reported but
-        # never silently converted into a SOL signal or used to bypass SOL gates.
+        # BTC is an additional reference market only when SOL is primary.
+        # Its failure never changes the configured asset's original entry gates.
         btc_frames = {}
         for timeframe, future in btc_candle_futures.items():
             try:
@@ -4219,8 +4219,8 @@ def analyze_market():
     cvd_available = cvd_data is not None
     confirmation_available = oi_available and cvd_available
 
-    # Raw OI in SOL avoids mistaking a price-driven USD OI change for
-    # genuine position growth. OI alone is not directional; CVD supplies flow.
+    # Raw OI in the primary asset avoids confusing price-driven USD changes
+    # with genuine position growth. OI alone is not directional; CVD supplies flow.
     long_oi_ok = bool(
         oi_available
         and oi_data["change_oi_base"] > 0
@@ -4401,8 +4401,8 @@ def analyze_market():
         btc_context.get("bias"),
         btc_context.get("sol_alignment"),
         btc_context.get("sol_btc_correlation_6h"),
-        bool(btc_oi_data),
-        bool(btc_cvd_data),
+        bool(oi_data if TRADING_ASSET == "BTC" else btc_oi_data),
+        bool(cvd_data if TRADING_ASSET == "BTC" else btc_cvd_data),
     )
 
     # News remains a separate contextual/risk layer. It does not alter the
@@ -4893,7 +4893,7 @@ def _is_bot_related_question(user_text):
     patterns = (
         r"\bsol(?:ana)?\b", r"\$sol", r"\btoobit\b",
         r"\bcrypto\b", r"\bbitcoin\b", r"\bbtc\b",
-        r"\bethereum\b", r"\bopen.?interest\b", r"\boi\b",
+        r"بیت.?کوین", r"\bethereum\b", r"\bopen.?interest\b", r"\boi\b",
         r"\bcvd\b", r"\bshadow\b", r"\bvwap\b",
         r"\border.?book\b", r"\bfutures\b",
         r"ربات", r"سیگنال", r"تحلیل بازار", r"بازار سول",
@@ -4924,8 +4924,8 @@ def _is_market_snapshot_question(user_text):
     """Detect requests for the bot's current/last snapshot and entry-filter status."""
     text = str(user_text or "").lower().replace("ي", "ی").replace("ك", "ک")
     snapshot_request = re.search(
-        r"(?:آخرین|اخیر|فعلی|لحظه.?ای)\s*(?:تحلیل|وضعیت|قیمت|بازار|ربات)|"
-        r"(?:تحلیل|وضعیت|قیمت|بازار).{0,20}(?:فعلی|آخرین|اخیر|لحظه)|"
+        r"(?:آخرین|اخیر|فعلی|لحظه.?ای|الان|اکنون|حالا)\s*(?:تحلیل|وضعیت|قیمت|بازار|ربات)|"
+        r"(?:تحلیل|وضعیت|قیمت|بازار).{0,24}(?:فعلی|آخرین|اخیر|لحظه|الان|اکنون|حالا)|"
         r"وضعیت\s+(?:فعلی|آخرین)|"
         r"(?:خلاصه|جمع.?بندی).{0,35}(?:تحلیل|وضعیت|بازار|سول|sol)|"
         r"last\s+(?:analysis|market)|current\s+(?:market|status)|summari[sz]e",
