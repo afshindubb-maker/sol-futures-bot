@@ -360,6 +360,11 @@ def format_leverage_plan(plan):
         lines.extend([
             f"• مبنای سرمایه: {plan['equity_usdt']:.2f} USDT "
             f"({plan.get('equity_source')})",
+            *(
+                ["⚠️ سرمایه از مقدار ثابت تنظیمات خوانده شده؛ تا اتصال API فقط‌خواندنی، سود واقعی خودکار به Equity اضافه نمی‌شود."]
+                if plan.get("equity_source") == "CONFIGURED_INITIAL_EQUITY"
+                else []
+            ),
             f"• بودجه ریسک هدف: {plan['risk_budget_usdt']:.3f} USDT",
             f"• ریسک قیمت تا SL پس از گردکردن حجم: "
             f"{plan['actual_stop_loss_risk_usdt']:.3f} USDT",
