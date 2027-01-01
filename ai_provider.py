@@ -183,6 +183,7 @@ def _extract_responses_text(payload: Mapping[str, Any]) -> str:
 def _extract_streamed_chat_completion_text(
     response: requests.Response,
     requested_max_tokens: int | None = None,
+    max_elapsed_seconds: float | None = None,
 ) -> str:
     """Read FreeAI SSE output and retain safe diagnostics for truncated streams."""
     started_at = time.monotonic()
@@ -212,7 +213,24 @@ def _extract_streamed_chat_completion_text(
             else:
                 continue
 
+            elapsed_seconds = time.monotonic() - started_at
+            if (
+                max_elapsed_seconds is not None
+                and elapsed_seconds >= max_elapsed_seconds
+            ):
+                logger.warning(
+                    "freeai_stream_total_timeout elapsed_ms=%d limit_ms=%d "
+                    "first_content_ms=%s request_id=%s output_chars=%d",
+                    int(elapsed_seconds * 1000),
+                    int(max_elapsed_seconds * 1000),
+                    first_content_ms if first_content_ms is not None else "none",
+                    request_id,
+                    sum(len(part) for part in fragments),
+                )
+                raise RuntimeError("AI_STREAM_TOTAL_TIMEOUT")
+
             # FreeAI sends SSE comment heartbeats while waiting for a model.
+            # Check the wall-clock budget above even on those comment lines.
             if not line or line.startswith(":") or not line.startswith("data:"):
                 continue
 
@@ -416,6 +434,7 @@ def complete_text(
         if use_web_search:
             payload["tools"] = [{"type": "web_search", "search_context_size": "low"}]
 
+    request_started = time.monotonic()
     response = requests.post(
         config["endpoint"],
         headers=headers,
@@ -423,15 +442,24 @@ def complete_text(
         timeout=timeout,
         stream=(config["api_format"] == "chat_completions"),
     )
+    header_elapsed = time.monotonic() - request_started
+    total_budget = max(5.0, float(timeout) * 1.5)
+    stream_budget = max(0.0, total_budget - header_elapsed)
     if response.status_code >= 400:
         raise RuntimeError(
             f"AI_HTTP_{response.status_code}_{_response_error_code(response)}"
         )
 
     if config["api_format"] == "chat_completions":
+        if stream_budget <= 0:
+            try:
+                response.close()
+            finally:
+                raise RuntimeError("AI_STREAM_TOTAL_TIMEOUT")
         answer = _extract_streamed_chat_completion_text(
             response,
             requested_max_tokens=max_output_tokens,
+            max_elapsed_seconds=stream_budget,
         )
     else:
         result = response.json()
