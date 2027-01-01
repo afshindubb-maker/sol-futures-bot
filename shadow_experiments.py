@@ -120,12 +120,12 @@ def group_shadow_waves(rows, max_gap_seconds=WAVE_GAP_SECONDS):
 
 
 
-def group_directional_confirmation_episodes(rows, max_gap_seconds=WAVE_GAP_SECONDS):
+def group_directional_confirmation_episodes(rows, max_gap_seconds=5 * 60):
     """Group uninterrupted same-direction runs with both DMI and CVD confirmed.
 
     OI is deliberately excluded: these are directional DMI+CVD pressure
     episodes, not the full OI+CVD entry confirmation. A false or unavailable
-    directional check closes that direction's current episode. Opposite-side
+    directional check or a missing 5-minute sample closes that direction's current episode. Opposite-side
     candidates use an independent timeline and cannot split it.
     """
     try:
