@@ -244,5 +244,16 @@ class RiskManagementTests(unittest.TestCase):
         self.assertIsNone(plan["contract_quantity"])
         self.assertIsNone(plan["position_quantity_base"])
 
+
+    def test_opposite_direction_score_never_increases_selected_side_leverage(self):
+        plan = recommend_leverage(
+            direction="LONG", price=100, atr=0.5,
+            long_score=4, short_score=5, adx_5m=35, adx_15m=32,
+            btc_context={"sol_alignment": "BTC_SUPPORTS_SOL"},
+            risk_limits=self.limits,
+        )
+        self.assertEqual(plan["score_factor"], 0.90)
+        self.assertLess(plan["quality_leverage_ceiling"], plan["volatility_leverage_ceiling"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
