@@ -4556,6 +4556,10 @@ def analyze_market():
             taker_fee_rate = float(os.getenv("TRADING_TAKER_FEE_RATE", "0.0008"))
         except (TypeError, ValueError):
             taker_fee_rate = 0.0008
+        try:
+            execution_buffer_pct = float(os.getenv("TRADING_EXECUTION_BUFFER_PCT", "0.20"))
+        except (TypeError, ValueError):
+            execution_buffer_pct = 0.20
 
         contract_multiplier = (
             contract_spec_data.get("contract_multiplier")
@@ -4613,6 +4617,7 @@ def analyze_market():
                 if isinstance(contract_spec_data, dict) else None
             ),
             taker_fee_rate=taker_fee_rate,
+            execution_buffer_pct=execution_buffer_pct,
         )
     except Exception as error:
         logger.warning("dynamic_leverage_plan_failed error_type=%s", type(error).__name__)
