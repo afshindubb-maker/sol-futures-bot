@@ -350,7 +350,7 @@ def format_leverage_plan(plan):
         f"• اهداف: TP1 {plan['tp1_price']:.4f} | "
         f"TP2 {plan['tp2_price']:.4f} | TP3 {plan['tp3_price']:.4f}",
         f"• اهرم محاسبه‌شده: {plan['recommended_leverage']}x "
-        f"(سقف مجاز جدول عمومی: {plan['exchange_max_leverage']}x)",
+        f"(سقف محافظه‌کارانه از جدول عمومی: {plan['exchange_max_leverage']}x)",
     ]
 
     if plan.get("sizing_status") in {
@@ -394,6 +394,6 @@ def format_leverage_plan(plan):
 
     lines.extend([
         "ℹ️ فاندینگ و لغزش قیمت در سود/زیان تخمینی لحاظ نشده‌اند؛ نرخ کارمزد باید با سطح حساب کاربر تطبیق داده شود.",
-        "⚠️ اهرم فقط پیشنهاد محاسباتی است؛ روی حساب اعمال نمی‌شود و هیچ سفارشی ارسال نمی‌شود.",
+        "⚠️ اهرم فقط پیشنهاد محاسباتی است؛ بدون تغییر حساب و بدون ارسال سفارش.",
     ])
     return "\n".join(lines) + "\n"
